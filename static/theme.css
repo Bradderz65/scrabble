@@ -1,0 +1,414 @@
+/* =========================================================================
+   theme.css — Cosmetic-only modern layer for the Scrabble UI.
+
+   STRICT RULES (so this can never break mobile interaction):
+     - Only color / background / border-color / box-shadow / gradient /
+       radius / letter-spacing / font properties.
+     - NEVER changes padding, margin, width, height, min-height, position,
+       overflow, display, flex, grid, transform, touch-action.
+
+   To revert: remove the <link rel="stylesheet" href="/static/theme.css">
+   line in index.html (or comment it out).
+   ========================================================================= */
+
+:root {
+  --t-text: #0f172a;
+  --t-text-muted: #475569;
+  --t-text-faint: #64748b;
+  --t-surface: #ffffff;
+  --t-surface-2: #f6f8fc;
+  --t-surface-muted: #eef1f6;
+  --t-border: rgba(15, 23, 42, 0.10);
+  --t-border-strong: rgba(15, 23, 42, 0.16);
+  --t-brand: #3b82f6;
+  --t-brand-strong: #2563eb;
+  --t-success: #16a34a;
+  --t-danger: #dc2626;
+
+  --t-shadow-1: 0 1px 2px rgba(15, 23, 42, 0.06);
+  --t-shadow-2: 0 4px 14px rgba(15, 23, 42, 0.08), 0 1px 3px rgba(15, 23, 42, 0.04);
+  --t-shadow-3: 0 12px 32px rgba(15, 23, 42, 0.18);
+
+  --t-font-ui: "Inter", "SF Pro Text", "Segoe UI", system-ui, -apple-system,
+    "Helvetica Neue", Arial, sans-serif;
+}
+
+/* ---------- Base typography & background (no sizing changes) ---------- */
+body {
+  font-family: var(--t-font-ui);
+  color: var(--t-text);
+  background:
+    radial-gradient(1200px 600px at 10% -10%, rgba(99, 102, 241, 0.10), transparent 60%),
+    radial-gradient(900px 500px at 110% 10%, rgba(59, 130, 246, 0.10), transparent 60%),
+    linear-gradient(180deg, #eef2f8 0%, #e3e9f3 100%);
+  letter-spacing: 0.005em;
+}
+
+:focus-visible {
+  outline: 2px solid var(--t-brand);
+  outline-offset: 2px;
+}
+
+/* ---------- Top bar ---------- */
+.top-bar {
+  background: linear-gradient(180deg, #0f172a 0%, #111b34 100%);
+  color: #f8fafc;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.04),
+    0 6px 20px rgba(15, 23, 42, 0.18);
+}
+
+.brand {
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  background: linear-gradient(180deg, #ffffff 0%, #c7d2fe 120%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.bag-info,
+.player-meta {
+  color: rgba(248, 250, 252, 0.92);
+  font-variant-numeric: tabular-nums;
+}
+
+.danger-menu-btn {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.14);
+  color: #f8fafc;
+}
+
+.danger-menu-btn:hover {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.meta-points-display {
+  background: rgba(255, 255, 255, 0.10);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.meta-points-value {
+  color: #fde68a;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- Panels / sidebar ---------- */
+.panel {
+  background: var(--t-surface);
+  border: 1px solid var(--t-border);
+  box-shadow: var(--t-shadow-2);
+}
+
+.panel h2 {
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--t-text-faint);
+}
+
+.score-item {
+  border: 1px solid transparent;
+  font-variant-numeric: tabular-nums;
+}
+
+.score-item.me {
+  background: rgba(59, 130, 246, 0.08);
+  border-color: rgba(59, 130, 246, 0.18);
+}
+
+.score-item.turn {
+  background: linear-gradient(180deg, rgba(99, 102, 241, 0.10), rgba(59, 130, 246, 0.08));
+  border-color: rgba(99, 102, 241, 0.35);
+  box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.12);
+}
+
+.moves-list li {
+  background: var(--t-surface-2);
+  border: 1px solid var(--t-border);
+}
+
+.status-message {
+  color: var(--t-text-muted);
+}
+
+.status-message.error { color: var(--t-danger); }
+.status-message.success { color: var(--t-success); }
+
+/* ---------- Board ---------- */
+.board {
+  background: linear-gradient(140deg, #c8a079 0%, #a87a52 100%);
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.12),
+    inset 0 0 18px rgba(0, 0, 0, 0.28),
+    0 12px 28px rgba(15, 23, 42, 0.18);
+}
+
+.cell {
+  background: rgba(255, 255, 255, 0.72);
+  color: #0f172a;
+  box-shadow: inset 0 -1px 0 rgba(15, 23, 42, 0.05);
+}
+
+.cell.occupied {
+  background: rgba(255, 255, 255, 0.85);
+}
+
+.cell.drag-hover {
+  background: rgba(59, 130, 246, 0.16);
+}
+
+/* Premium squares — modern palette, original semantics preserved */
+.cell.premium-tw {
+  background: linear-gradient(160deg, #ef4444 0%, #dc2626 100%);
+  color: #fff7ed;
+}
+.cell.premium-dw {
+  background: linear-gradient(160deg, #fb923c 0%, #f97316 100%);
+  color: #fff7ed;
+}
+.cell.premium-tl {
+  background: linear-gradient(160deg, #60a5fa 0%, #3b82f6 100%);
+  color: #f8fafc;
+}
+.cell.premium-dl {
+  background: linear-gradient(160deg, #5eead4 0%, #14b8a6 100%);
+  color: #0f172a;
+}
+.cell.premium-center {
+  background: linear-gradient(160deg, #fde68a 0%, #f59e0b 100%);
+  color: #1f2937;
+}
+
+/* ---------- Tiles ---------- */
+.tile {
+  background: linear-gradient(180deg, #fffaeb 0%, #f6e8c2 100%);
+  border-color: rgba(120, 90, 40, 0.35);
+  color: #1f2937;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.7),
+    inset 0 -2px 0 rgba(140, 100, 40, 0.18),
+    0 2px 4px rgba(15, 23, 42, 0.18);
+  font-weight: 700;
+}
+
+.tile.locked {
+  background: linear-gradient(180deg, #f1e6c4 0%, #e5d29a 100%);
+}
+
+.tile.pending {
+  background: linear-gradient(180deg, #dbeafe 0%, #bfdbfe 100%);
+  border-color: #3b82f6;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.7),
+    inset 0 -2px 0 rgba(37, 99, 235, 0.25),
+    0 2px 6px rgba(37, 99, 235, 0.25);
+}
+
+/* ---------- Rack ---------- */
+.rack-wrapper {
+  background: rgba(255, 255, 255, 0.96);
+  border: 1px solid var(--t-border);
+  box-shadow: var(--t-shadow-2);
+}
+
+.rack {
+  background:
+    repeating-linear-gradient(
+      90deg,
+      rgba(120, 90, 40, 0.06) 0 8px,
+      transparent 8px 16px
+    ),
+    linear-gradient(180deg, #f8efd9 0%, #efe2b9 100%);
+  border-color: rgba(120, 90, 40, 0.25);
+}
+
+/* ---------- Buttons (visual only) ---------- */
+.rack-actions .action-btn.primary-btn,
+.primary-btn {
+  background: linear-gradient(180deg, #22c55e 0%, #16a34a 100%);
+  color: #ffffff;
+  border: 1px solid rgba(0, 0, 0, 0.05);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.25),
+    0 6px 14px rgba(22, 163, 74, 0.30);
+}
+
+.rack-actions .action-btn.primary-btn:hover,
+.primary-btn:hover {
+  background: linear-gradient(180deg, #16a34a 0%, #15803d 100%);
+}
+
+.rack-actions .action-btn.secondary-btn,
+.secondary-btn {
+  background: var(--t-surface);
+  color: var(--t-text-muted);
+  border: 1px solid var(--t-border-strong);
+  box-shadow: var(--t-shadow-1);
+}
+
+.rack-actions .action-btn.secondary-btn:hover,
+.secondary-btn:hover {
+  background: var(--t-surface-muted);
+  color: var(--t-text);
+}
+
+.rack-actions .action-btn.shuffle-btn,
+.shuffle-btn {
+  background: linear-gradient(180deg, #e0e7ff 0%, #c7d2fe 100%);
+  color: #3730a3;
+  border: 1px solid rgba(67, 56, 202, 0.25);
+}
+
+.rack-actions .action-btn.shuffle-btn:hover,
+.shuffle-btn:hover {
+  background: linear-gradient(180deg, #c7d2fe 0%, #a5b4fc 100%);
+}
+
+.pass-btn {
+  background: linear-gradient(180deg, #fff7ed 0%, #ffedd5 100%);
+  color: #9a3412;
+  border: 1px solid rgba(234, 88, 12, 0.30);
+}
+
+.pass-btn:hover {
+  background: linear-gradient(180deg, #ffedd5 0%, #fed7aa 100%);
+}
+
+/* ---------- Dropdown menu ---------- */
+.dropdown-menu {
+  border: 1px solid var(--t-border);
+  box-shadow: var(--t-shadow-3);
+}
+
+.dropdown-item {
+  border-bottom-color: var(--t-border);
+}
+
+.warning-item:hover { background: #fff7ed; }
+.danger-item:hover { background: #fef2f2; }
+
+/* ---------- Overlays / modals ---------- */
+.overlay {
+  background: rgba(2, 6, 23, 0.55);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+.overlay-card {
+  border: 1px solid var(--t-border);
+  box-shadow: var(--t-shadow-3);
+}
+
+.overlay-card h1 {
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+.overlay-card input {
+  border: 1px solid var(--t-border-strong);
+  background: var(--t-surface-2);
+}
+
+.overlay-card input:focus {
+  background: #fff;
+  border-color: var(--t-brand);
+  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.18);
+}
+
+.grid-size-btn {
+  background: var(--t-surface-2);
+  border: 1px solid var(--t-border-strong);
+  color: var(--t-text);
+}
+
+.grid-size-btn:hover {
+  border-color: var(--t-brand);
+  background: #eff6ff;
+}
+
+.grid-size-btn.selected {
+  background: linear-gradient(180deg, #3b82f6 0%, #2563eb 100%);
+  border-color: #2563eb;
+  color: #fff;
+  box-shadow: 0 8px 20px rgba(37, 99, 235, 0.28);
+}
+
+/* ---------- Letter picker ---------- */
+.letter-picker-modal {
+  border: 1px solid var(--t-border);
+  box-shadow: var(--t-shadow-3);
+}
+
+.letter-picker-btn {
+  background: linear-gradient(180deg, #3b82f6 0%, #2563eb 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.25),
+    0 4px 10px rgba(37, 99, 235, 0.25);
+}
+
+.letter-picker-btn:hover {
+  background: linear-gradient(180deg, #2563eb 0%, #1d4ed8 100%);
+}
+
+.letter-picker-cancel {
+  background: var(--t-surface-muted);
+  color: var(--t-text-muted);
+  border: 1px solid var(--t-border-strong);
+}
+
+.letter-picker-cancel:hover {
+  background: #e5e7eb;
+  color: var(--t-text);
+}
+
+/* ---------- Lobby pills ---------- */
+.lobby-player-pill {
+  background: rgba(59, 130, 246, 0.10);
+  color: #1e3a8a;
+  border: 1px solid rgba(59, 130, 246, 0.25);
+}
+
+.lobby-player-pill.in-progress {
+  background: rgba(22, 163, 74, 0.10);
+  border-color: rgba(22, 163, 74, 0.30);
+  color: #14532d;
+}
+
+/* ---------- Score badges ---------- */
+.score-badge {
+  background: linear-gradient(180deg, #3b82f6 0%, #1d4ed8 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.3),
+    0 3px 8px rgba(29, 78, 216, 0.4);
+}
+
+.score-badge-preview {
+  background: linear-gradient(180deg, #ef4444 0%, #b91c1c 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.3),
+    0 3px 8px rgba(185, 28, 28, 0.4);
+}
+
+/* ---------- Fullscreen toggle ---------- */
+.fullscreen-btn {
+  background: linear-gradient(180deg, #2563eb 0%, #1d4ed8 100%);
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  box-shadow: 0 8px 22px rgba(29, 78, 216, 0.35);
+}
+
+.fullscreen-btn:hover {
+  background: linear-gradient(180deg, #1d4ed8 0%, #1e40af 100%);
+}
+
+/* ---------- Reduced motion ---------- */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
+}

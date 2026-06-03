@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>Scrabble Game</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+  <link rel="stylesheet" href="/static/theme.css" />
+</head>
+<body>
+  <div id="grid-size-overlay" class="overlay hidden">
+    <div class="overlay-card">
+      <h1>Select Grid Size</h1>
+      <p class="grid-size-subtitle">Choose the board size to start a new game</p>
+      <div class="grid-size-options">
+        <button class="grid-size-btn" data-size="5">5×5<span class="grid-desc">Quick</span></button>
+        <button class="grid-size-btn" data-size="7">7×7<span class="grid-desc">Small</span></button>
+        <button class="grid-size-btn" data-size="9">9×9<span class="grid-desc">Medium</span></button>
+        <button class="grid-size-btn" data-size="11">11×11<span class="grid-desc">Large</span></button>
+        <button class="grid-size-btn" data-size="13">13×13<span class="grid-desc">X-Large</span></button>
+        <button class="grid-size-btn selected" data-size="15">15×15<span class="grid-desc">Classic</span></button>
+        <button class="grid-size-btn" data-size="17">17×17<span class="grid-desc">Extended</span></button>
+        <button class="grid-size-btn" data-size="19">19×19<span class="grid-desc">Huge</span></button>
+      </div>
+      <button id="start-game-btn" class="primary-btn">Start Game</button>
+    </div>
+  </div>
+
+  <div id="join-overlay" class="overlay hidden">
+    <form id="join-form" class="overlay-card">
+      <h1>Join Scrabble</h1>
+      <div id="join-error" class="join-error hidden"></div>
+      <label for="player-name">Your name</label>
+      <input id="player-name" name="player-name" type="text" maxlength="32" placeholder="Player name" required />
+      <button id="join-submit" type="submit">Join Game</button>
+      <div class="lobby-info" id="lobby-info">
+        <div class="lobby-status" id="lobby-status">Connecting to the server…</div>
+        <ul class="lobby-player-list" id="lobby-player-list"></ul>
+      </div>
+    </form>
+  </div>
+
+  <div class="app-shell">
+    <header class="top-bar">
+      <div class="header-left">
+        <div class="dropdown-container">
+          <button id="danger-menu-btn" type="button" class="icon-btn danger-menu-btn" aria-label="Game options menu" title="Game options">
+            ⚙️
+          </button>
+          <div id="danger-menu" class="dropdown-menu hidden">
+            <button id="reset-game" type="button" class="dropdown-item warning-item">
+              <span class="item-icon">🔄</span>
+              <span class="item-text">Reset Game</span>
+            </button>
+            <button id="clear-save" type="button" class="dropdown-item danger-item">
+              <span class="item-icon">🗑️</span>
+              <span class="item-text">Clear Save</span>
+            </button>
+          </div>
+        </div>
+      </div>
+      <div class="brand">Scrabble</div>
+      <div class="header-right">
+        <div class="player-meta" id="player-meta"></div>
+        <div class="meta-points-display" id="meta-points-display">
+          <span class="meta-points-label">🌟 Meta Points:</span>
+          <span class="meta-points-value" id="meta-points-value">0</span>
+          <span class="universal-tiles-indicator" id="universal-tiles-indicator" title="Universal tiles available"></span>
+        </div>
+        <div class="bag-info" id="bag-info"></div>
+      </div>
+    </header>
+
+    <main class="main-layout">
+      <section class="board-section">
+        <div class="board-area">
+          <div id="board" class="board"></div>
+          <div class="rack-wrapper">
+            <div id="rack" class="rack" draggable="false"></div>
+            <div class="rack-actions">
+              <button id="shuffle-rack" type="button" class="action-btn shuffle-btn" title="Shuffle tiles">
+                <span class="btn-icon">🔀</span>
+                <span class="btn-text">Shuffle</span>
+              </button>
+              <button id="submit-move" type="button" class="action-btn primary-btn">
+                <span class="btn-icon">✓</span>
+                <span class="btn-text">Submit Move</span>
+              </button>
+              <button id="clear-move" type="button" class="action-btn secondary-btn">
+                <span class="btn-icon">✕</span>
+                <span class="btn-text">Clear</span>
+              </button>
+            </div>
+            <div class="rack-actions-secondary">
+              <button id="pass-turn" type="button" class="action-btn pass-btn">
+                <span class="btn-icon">⏭️</span>
+                <span class="btn-text">Pass Turn</span>
+              </button>
+            </div>
+          </div>
+          <button id="fullscreen-toggle" type="button" class="fullscreen-btn" aria-label="Toggle fullscreen">
+            <svg class="fullscreen-icon expand" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/>
+            </svg>
+            <svg class="fullscreen-icon collapse" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M8 3v3a2 2 0 0 1-2 2H3m18 0h-3a2 2 0 0 1-2-2V3m0 18v-3a2 2 0 0 1 2-2h3M3 16h3a2 2 0 0 1 2 2v3"/>
+            </svg>
+          </button>
+        </div>
+      </section>
+      <aside class="sidebar">
+        <section class="panel">
+          <h2>Scoreboard</h2>
+          <ul id="scoreboard" class="score-list"></ul>
+        </section>
+        <section class="panel">
+          <h2>Recent Moves</h2>
+          <ul id="recent-moves" class="moves-list"></ul>
+        </section>
+        <section class="panel" id="status-panel">
+          <h2>Status</h2>
+          <div id="status-message" class="status-message"></div>
+        </section>
+      </aside>
+    </main>
+  </div>
+
+  <!-- Letter selection popup for universal tiles -->
+  <div id="letter-picker-overlay" class="letter-picker-overlay hidden">
+    <div class="letter-picker-backdrop"></div>
+    <div class="letter-picker-modal">
+      <h3 class="letter-picker-title">Choose a Letter</h3>
+      <div class="letter-picker-grid" id="letter-picker-grid">
+        <!-- Letters A-Z will be generated here -->
+      </div>
+      <button class="letter-picker-cancel" id="letter-picker-cancel">Cancel</button>
+    </div>
+  </div>
+
+  <script src="/static/app.js" defer></script>
+</body>
+</html>
