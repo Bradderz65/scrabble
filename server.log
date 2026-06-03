@@ -1,0 +1,16 @@
+Traceback (most recent call last):
+  File "/home/bradhosk/Downloads/scrabble backup 2/server.py", line 861, in <module>
+    run_server()
+    ~~~~~~~~~~^^
+  File "/home/bradhosk/Downloads/scrabble backup 2/server.py", line 843, in run_server
+    httpd = ThreadingHTTPServer(server_address, ScrabbleRequestHandler)
+  File "/usr/lib64/python3.13/socketserver.py", line 457, in __init__
+    self.server_bind()
+    ~~~~~~~~~~~~~~~~^^
+  File "/usr/lib64/python3.13/http/server.py", line 136, in server_bind
+    socketserver.TCPServer.server_bind(self)
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^
+  File "/usr/lib64/python3.13/socketserver.py", line 478, in server_bind
+    self.socket.bind(self.server_address)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^
+OSError: [Errno 98] Address already in use
