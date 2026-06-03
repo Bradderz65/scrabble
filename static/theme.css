@@ -278,12 +278,21 @@ body {
 
 /* ---------- Dropdown menu ---------- */
 .dropdown-menu {
-  border: 1px solid var(--t-border);
+  background: var(--t-surface);
+  color: var(--t-text);
+  border: 1px solid var(--t-border-strong);
   box-shadow: var(--t-shadow-3);
 }
 
 .dropdown-item {
+  background: var(--t-surface);
+  color: var(--t-text);
   border-bottom-color: var(--t-border);
+}
+
+.dropdown-item:hover {
+  background: var(--t-surface-2);
+  color: var(--t-text);
 }
 
 .warning-item:hover { background: #fff7ed; }
@@ -374,6 +383,20 @@ body {
   background: rgba(22, 163, 74, 0.10);
   border-color: rgba(22, 163, 74, 0.30);
   color: #14532d;
+}
+
+.lobby-player-pill.rejoinable {
+  cursor: pointer;
+}
+
+.lobby-player-pill.rejoinable:hover,
+.lobby-player-pill.rejoinable:focus {
+  background: rgba(22, 163, 74, 0.18);
+  box-shadow: 0 2px 8px rgba(22, 163, 74, 0.2);
+}
+
+.rejoin-hint {
+  color: var(--t-text-muted, #6b7280);
 }
 
 /* ---------- Score badges ---------- */

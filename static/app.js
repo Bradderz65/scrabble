@@ -4,11 +4,25 @@ const STORAGE_KEYS = {
   playerId: 'scrabblePlayerId',
   playerName: 'scrabblePlayerName',
   boardSize: 'scrabbleBoardSize',
+  dragMagnifier: 'scrabbleDragMagnifier',
 };
 const TOUCH_SNAP_DISTANCE = 3.5;
 const MIN_DRAG_DISTANCE = 8; // CSS px; raised to better tolerate finger jitter on taps
 const TOUCH_EDGE_AUTOSCROLL_PX = 60; // distance from viewport edge that triggers auto-scroll
 const TOUCH_EDGE_AUTOSCROLL_SPEED = 18; // px per animation frame at the edge
+const TOUCH_MAGNIFIER_SIZE_PX = 200;
+const TOUCH_MAGNIFIER_FINGER_GAP_PX = 20; // space between finger and lens right edge
+const TOUCH_DRAG_TILE_GAP_PX = 56; // space between finger and dragged tile right edge
+const TOUCH_DRAG_TILE_OFFSET_Y_PX = 28; // lift tile above finger center
+const TOUCH_MAGNIFIER_ZOOM_MIN = 2.5;
+const TOUCH_MAGNIFIER_ZOOM_MAX = 4;
+const TOUCH_BOARD_PROXIMITY_PX = 48; // show lens when finger is near the board
+const TOUCH_DRAG_STALL_MS = 700; // force-end if pointer events stop arriving
+const TOUCH_DRAG_LISTENER_OPTS = { capture: true, passive: false };
+const usePointerDrag =
+  typeof window !== 'undefined' &&
+  !!window.PointerEvent &&
+  'setPointerCapture' in Element.prototype;
 
 // Tile point values (standard Scrabble distribution)
 const TILE_VALUES = {
@@ -133,6 +147,8 @@ function regeneratePremiumLayout() {
 regeneratePremiumLayout();
 
 const boardEl = document.getElementById('board');
+const boardAreaEl = document.querySelector('.board-area');
+const rackWrapperEl = document.querySelector('.rack-wrapper');
 const rackEl = document.getElementById('rack');
 const scoreboardEl = document.getElementById('scoreboard');
 const movesEl = document.getElementById('recent-moves');
@@ -149,15 +165,24 @@ const submitMoveBtn = document.getElementById('submit-move');
 const clearMoveBtn = document.getElementById('clear-move');
 const shuffleRackBtn = document.getElementById('shuffle-rack');
 const passTurnBtn = document.getElementById('pass-turn');
+const archiveGameBtn = document.getElementById('archive-game');
+const viewArchivesBtn = document.getElementById('view-archives');
+const archivesOverlayEl = document.getElementById('archives-overlay');
+const archivesListEl = document.getElementById('archives-list');
+const archivesEmptyEl = document.getElementById('archives-empty');
+const archivesCloseBtn = document.getElementById('archives-close');
 const resetBtn = document.getElementById('reset-game');
 const clearSaveBtn = document.getElementById('clear-save');
 const dangerMenuBtn = document.getElementById('danger-menu-btn');
 const dangerMenu = document.getElementById('danger-menu');
+const dragMagnifierToggleEl = document.getElementById('drag-magnifier-toggle');
 const fullscreenBtn = document.getElementById('fullscreen-toggle');
 const lobbyInfoEl = document.getElementById('lobby-info');
 const lobbyStatusEl = document.getElementById('lobby-status');
 const lobbyPlayerListEl = document.getElementById('lobby-player-list');
 const joinSubmitBtn = document.getElementById('join-submit');
+const joinTitleEl = document.getElementById('join-title');
+const rejoinHintEl = document.getElementById('rejoin-hint');
 const joinErrorEl = document.getElementById('join-error');
 const appShellEl = document.querySelector('.app-shell');
 const metaPointsValueEl = document.getElementById('meta-points-value');
@@ -175,12 +200,17 @@ let isFetchingState = false;
 let currentDragTile = null;
 let touchDragState = null;
 let touchStartPosition = null;
-let touchPrimaryId = null; // identifier of the touch we are tracking
+let touchPrimaryId = null; // pointerId or touch.identifier for the active drag
+let touchLastActivityAt = 0;
+let touchDragWatchdogTimer = null;
+let touchAutoScrollLastMoveAt = 0;
 let touchMoveRaf = null; // rAF handle for throttled shadow/hover updates
 let touchLastHoverKey = null; // last cell key under finger, to avoid redundant DOM ops
 let touchAutoScrollRaf = null; // rAF handle for auto-scroll loop
 let touchAutoScrollVec = { x: 0, y: 0 };
 let touchLatestPoint = null; // {x, y} of the most recent touch position
+let touchMagnifierRoot = null;
+let touchMagnifierScaler = null;
 let canPlayThisTurn = false;
 let lastAnimatedMoveTimestamp = null;
 let cachedLastWord = { cells: [], score: null, timestamp: null };
@@ -188,7 +218,6 @@ let previewScoreData = null;
 let shuffledRack = null; // Stores the player's custom shuffled rack order
 let universalTileSelections = {}; // Maps cellKey to selected letter for universal tiles
 let pendingUniversalTile = null; // {row, col, tileIndex} - Waiting for letter selection
-
 function initLetterPicker() {
   // Create letter buttons A-Z
   const letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('');
@@ -245,34 +274,40 @@ function init() {
     playerNameInput.value = playerName;
   }
   
-  // Check if we need to show the grid size selector
-  fetchState().then(() => {
+  fetchState().then(async () => {
     if (!lastState) return;
-    
+
     const gameActive = lastState.gameActive;
     const hasPlayers = lastState.lobbyPlayers && lastState.lobbyPlayers.length > 0;
-    
-    // If we have a playerId but server doesn't recognize us (no yourRack), clear it
+
+    if (!lastState.yourRack && lastState.rejoinOpen && (playerId || playerName)) {
+      const rejoined = await attemptRejoin();
+      if (rejoined) {
+        hideGridSizeOverlay();
+        hideJoinOverlay();
+        if (lastState.boardSize) {
+          updateBoardSize(lastState.boardSize);
+        }
+        return;
+      }
+    }
+
     if (playerId && !lastState.yourRack) {
       console.log('Clearing stale playerId');
       playerId = null;
       localStorage.removeItem(STORAGE_KEYS.playerId);
     }
-    
+
     if (!gameActive && !hasPlayers && !playerId) {
-      // No game, no players - show grid size selector
       showGridSizeOverlay();
     } else if (!playerId) {
-      // Game exists or has players - show join overlay
       hideGridSizeOverlay();
       showJoinOverlay();
     } else {
-      // Valid playerId and in game
       hideGridSizeOverlay();
       hideJoinOverlay();
     }
-    
-    // Update board size from server
+
     if (lastState.boardSize) {
       updateBoardSize(lastState.boardSize);
     }
@@ -344,6 +379,30 @@ function attachEventHandlers() {
         dangerMenu.classList.add('hidden');
       }
     }
+  });
+
+  archiveGameBtn.addEventListener('click', async () => {
+    dangerMenu.classList.add('hidden');
+    await archiveAndNewGame();
+  });
+
+  viewArchivesBtn.addEventListener('click', async () => {
+    dangerMenu.classList.add('hidden');
+    await showArchivesOverlay();
+  });
+
+  if (dragMagnifierToggleEl) {
+    dragMagnifierToggleEl.checked = isDragMagnifierEnabled();
+    dragMagnifierToggleEl.addEventListener('change', () => {
+      setDragMagnifierEnabled(dragMagnifierToggleEl.checked);
+      if (!dragMagnifierToggleEl.checked) {
+        hideTouchMagnifier();
+      }
+    });
+  }
+
+  archivesCloseBtn.addEventListener('click', () => {
+    hideArchivesOverlay();
   });
 
   resetBtn.addEventListener('click', async () => {
@@ -449,6 +508,16 @@ function attachEventHandlers() {
     }, 250);
   });
 
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', () => {
+      if (!document.body.classList.contains('fullscreen-mode') || !BOARD_SIZE) {
+        return;
+      }
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(() => updateBoardSize(BOARD_SIZE), 100);
+    });
+  }
+
   // Handle orientation change on mobile
   window.addEventListener('orientationchange', () => {
     setTimeout(() => {
@@ -461,6 +530,10 @@ function attachEventHandlers() {
       }
     }, 300);
   });
+
+  document.addEventListener('fullscreenchange', syncFullscreenModeFromNative);
+
+  installTouchDragSafetyHandlers();
 
   // Letter picker event handlers
   letterPickerGridEl.addEventListener('click', (event) => {
@@ -535,81 +608,177 @@ async function setBoardSize(size) {
   }
 }
 
+function measureBoardConstraints() {
+  const isFullscreen = document.body.classList.contains('fullscreen-mode');
+  const isMobile = window.innerWidth <= 640;
+  const isTablet = window.innerWidth > 640 && window.innerWidth <= 1024;
+  const isCompact = isMobile || isTablet;
+  const viewportH = window.visualViewport?.height || window.innerHeight;
+  const viewportW = window.visualViewport?.width || window.innerWidth;
+
+  // Desktop fullscreen: grow board into space freed by hidden chrome.
+  // Mobile/tablet fullscreen: same sizing as normal view (only chrome hidden).
+  if (isFullscreen && boardAreaEl && !isCompact) {
+    const viewportH = window.visualViewport?.height || window.innerHeight;
+    const viewportW = window.visualViewport?.width || window.innerWidth;
+    const areaRect = boardAreaEl.getBoundingClientRect();
+    const rackHeight = rackWrapperEl
+      ? rackWrapperEl.getBoundingClientRect().height
+      : 0;
+    const gap = 8;
+    const safeTop = parseFloat(
+      getComputedStyle(document.body).paddingTop || '0',
+    );
+    const safeBottom = parseFloat(
+      getComputedStyle(document.body).paddingBottom || '0',
+    );
+
+    // Viewport minus rack — board and rack are a single centered block (no spacer between them)
+    const areaPad =
+      (parseFloat(getComputedStyle(boardAreaEl).paddingTop) || 0) +
+      (parseFloat(getComputedStyle(boardAreaEl).paddingBottom) || 0);
+    const boardHeight =
+      viewportH - rackHeight - gap - safeTop - safeBottom - areaPad - 16;
+
+    return {
+      maxWidth: Math.max(100, Math.min(areaRect.width, viewportW) - 8),
+      maxHeight: Math.max(100, boardHeight),
+    };
+  }
+
+  let maxWidth;
+  let maxHeight;
+
+  const layoutWidth = boardAreaEl
+    ? boardAreaEl.getBoundingClientRect().width
+    : viewportW;
+
+  if (isMobile) {
+    maxWidth = Math.max(100, layoutWidth - 8);
+    maxHeight = viewportH * 0.72;
+  } else if (isTablet) {
+    maxWidth = Math.max(100, layoutWidth - 12);
+    maxHeight = viewportH * 0.68;
+  } else {
+    maxWidth = viewportW * 0.6;
+    maxHeight = viewportH * 0.75;
+  }
+
+  return { maxWidth, maxHeight };
+}
+
+function applyBoardGridSize(cellSizePx) {
+  const px = Math.max(14, Math.floor(cellSizePx));
+  boardEl.style.gridTemplateColumns = `repeat(${BOARD_SIZE}, ${px}px)`;
+  boardEl.style.gridTemplateRows = `repeat(${BOARD_SIZE}, ${px}px)`;
+  boardEl.style.width = 'fit-content';
+  boardEl.style.height = 'fit-content';
+}
+
 function updateBoardSize(size) {
   BOARD_SIZE = size;
   CENTER_INDEX = Math.floor(BOARD_SIZE / 2);
-  
-  // Calculate cell size that ensures board ALWAYS fits within constraints
+
   const isMobile = window.innerWidth <= 640;
   const isTablet = window.innerWidth > 640 && window.innerWidth <= 1024;
   const isFullscreen = document.body.classList.contains('fullscreen-mode');
-  
-  // Get actual available space based on CSS constraints
-  let maxWidth, maxHeight;
-  
+  const { maxWidth, maxHeight } = measureBoardConstraints();
+
+  const boardStyle = getComputedStyle(boardEl);
+  const paddingX =
+    (parseFloat(boardStyle.paddingLeft) || 0) + (parseFloat(boardStyle.paddingRight) || 0);
+  const paddingY =
+    (parseFloat(boardStyle.paddingTop) || 0) + (parseFloat(boardStyle.paddingBottom) || 0);
+  const gap = parseFloat(boardStyle.gap) || 2;
+  const gapTotal = gap * Math.max(0, BOARD_SIZE - 1);
+
+  const availableWidthForCells = maxWidth - paddingX - gapTotal;
+  const availableHeightForCells = maxHeight - paddingY - gapTotal;
+
+  const cellSizePx = Math.min(
+    availableWidthForCells / BOARD_SIZE,
+    availableHeightForCells / BOARD_SIZE,
+  );
+
+  let minCell = 14;
+  let maxCell = 120;
   if (isMobile) {
-    if (isFullscreen) {
-      maxWidth = window.innerWidth - 48; // Account for padding/margins
-      maxHeight = window.innerHeight * 0.65; // Leave room for rack
-    } else {
-      maxWidth = window.innerWidth - 32;
-      maxHeight = window.innerHeight * 0.80;
-    }
+    minCell = 12;
+    maxCell = 48;
   } else if (isTablet) {
-    maxWidth = window.innerWidth * 0.90;
-    maxHeight = window.innerHeight * 0.70;
+    minCell = 16;
+    maxCell = 60;
   } else {
-    maxWidth = window.innerWidth * 0.60;
-    maxHeight = window.innerHeight * 0.75;
+    minCell = 18;
+    maxCell = isFullscreen ? 120 : 72;
   }
-  
-  // Calculate cell size accounting for gaps and padding
-  const estimatedPadding = 20; // Total board padding in px
-  const estimatedGap = 2 * (BOARD_SIZE - 1); // Gap between cells in px
-  const totalOverhead = estimatedPadding + estimatedGap;
-  
-  const availableWidthForCells = maxWidth - totalOverhead;
-  const availableHeightForCells = maxHeight - totalOverhead;
-  
-  const cellWidthPx = availableWidthForCells / BOARD_SIZE;
-  const cellHeightPx = availableHeightForCells / BOARD_SIZE;
-  
-  // Use the smaller dimension to ensure fit
-  const cellSizePx = Math.min(cellWidthPx, cellHeightPx);
-  let cellSize = cellSizePx / 16; // Convert to rem
-  
-  // Apply reasonable limits
-  if (isMobile) {
-    cellSize = Math.max(0.7, Math.min(4.0, cellSize));
-  } else if (isTablet) {
-    cellSize = Math.max(1.2, Math.min(3.5, cellSize));
-  } else {
-    cellSize = Math.max(1.8, Math.min(4.5, cellSize));
-  }
-  
-  // Update board grid template
-  boardEl.style.gridTemplateColumns = `repeat(${BOARD_SIZE}, ${cellSize}rem)`;
-  boardEl.style.gridTemplateRows = `repeat(${BOARD_SIZE}, ${cellSize}rem)`;
-  
-  // Regenerate premium layout for new size
+
+  const clampedPx = Math.max(minCell, Math.min(maxCell, Math.floor(cellSizePx)));
+  applyBoardGridSize(clampedPx);
+
+  // Do not set max-height on the board element — it stretches the brown background
+  // past the grid while cells stay at the top. Sizing uses maxHeight only for cell math.
+  const useFullscreenBoardCap = isFullscreen && !isMobile && !isTablet;
+  boardEl.style.maxWidth = useFullscreenBoardCap ? `${maxWidth}px` : '';
+  boardEl.style.maxHeight = '';
+
   regeneratePremiumLayout();
-  
-  // Redraw board if state exists
+
   if (lastState) {
     redraw();
   }
 }
 
-async function joinGame(name) {
+function syncFullscreenModeFromNative() {
+  if (!document.fullscreenElement && document.body.classList.contains('fullscreen-mode')) {
+    document.body.classList.remove('fullscreen-mode');
+    if (BOARD_SIZE) {
+      updateBoardSize(BOARD_SIZE);
+    }
+  }
+}
+
+function scheduleBoardRelayout() {
+  if (!BOARD_SIZE) {
+    return;
+  }
+  requestAnimationFrame(() => {
+    updateBoardSize(BOARD_SIZE);
+    requestAnimationFrame(() => updateBoardSize(BOARD_SIZE));
+  });
+  setTimeout(() => updateBoardSize(BOARD_SIZE), 320);
+}
+
+async function attemptRejoin() {
+  const name = (playerName || playerNameInput.value || '').trim();
+  if (!name && !playerId) {
+    return false;
+  }
   try {
-    // Clear any previous error
-    joinErrorEl.textContent = '';
-    joinErrorEl.classList.add('hidden');
-    
+    return await joinGame(name || 'Player', playerId, { silent: true });
+  } catch {
+    return false;
+  }
+}
+
+async function joinGame(name, rejoinPlayerId = null, options = {}) {
+  const { silent = false } = options;
+  try {
+    if (!silent) {
+      joinErrorEl.textContent = '';
+      joinErrorEl.classList.add('hidden');
+    }
+
+    const body = { name };
+    const idToSend = rejoinPlayerId || playerId;
+    if (idToSend) {
+      body.playerId = idToSend;
+    }
+
     const response = await fetch('/join', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name }),
+      body: JSON.stringify(body),
     });
     const data = await response.json();
     if (!response.ok || !data.playerId) {
@@ -623,13 +792,20 @@ async function joinGame(name) {
     hideJoinOverlay();
     pendingPlacements = {};
     shuffledRack = null;
-    updateStatus(`Welcome, ${playerName}!`, false);
+    const welcomeMessage = data.rejoined
+      ? `Welcome back, ${playerName}!`
+      : `Welcome, ${playerName}!`;
+    updateStatus(welcomeMessage, false);
     startPolling();
+    await fetchState();
+    return true;
   } catch (error) {
     console.error(error);
-    // Show error in the join overlay
-    joinErrorEl.textContent = error.message || 'Failed to join the game. Check the server and try again.';
-    joinErrorEl.classList.remove('hidden');
+    if (!silent) {
+      joinErrorEl.textContent = error.message || 'Failed to join the game. Check the server and try again.';
+      joinErrorEl.classList.remove('hidden');
+    }
+    return false;
   }
 }
 
@@ -645,6 +821,182 @@ function stopPolling() {
   if (pollTimer) {
     window.clearInterval(pollTimer);
     pollTimer = null;
+  }
+}
+
+function formatArchiveDate(timestamp) {
+  if (!timestamp) {
+    return 'Unknown date';
+  }
+  return new Date(timestamp * 1000).toLocaleString();
+}
+
+function clearSessionAfterGameEnd() {
+  playerId = null;
+  playerName = localStorage.getItem(STORAGE_KEYS.playerName) || '';
+  localStorage.removeItem(STORAGE_KEYS.playerId);
+  playerNameInput.value = playerName;
+  pendingPlacements = {};
+  shuffledRack = null;
+}
+
+function hasActiveGameProgress(state) {
+  if (!state) {
+    return false;
+  }
+  const hasPlayers = state.lobbyPlayers && state.lobbyPlayers.length > 0;
+  return Boolean(state.gameActive || hasPlayers);
+}
+
+async function archiveAndNewGame() {
+  const label = window.prompt(
+    'Label for this saved game (optional)',
+    lastState?.lobbyPlayers?.map((p) => p.name).filter(Boolean).join(' vs ') || '',
+  );
+  if (label === null) {
+    return;
+  }
+
+  try {
+    const response = await fetch('/archive', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ label: label.trim() }),
+    });
+    const data = await response.json();
+    if (!response.ok || !data.ok) {
+      throw new Error(data?.error || 'Failed to save game');
+    }
+
+    clearSessionAfterGameEnd();
+    stopPolling();
+    hideJoinOverlay();
+    showGridSizeOverlay();
+    startPolling();
+    updateStatus(`Saved "${data.label}". Pick a grid size to start a new game.`, false);
+  } catch (error) {
+    console.error(error);
+    updateStatus(error.message || 'Failed to save game.', true);
+  }
+}
+
+async function showArchivesOverlay() {
+  archivesOverlayEl.classList.remove('hidden');
+  appShellEl.classList.add('blurred');
+  archivesListEl.innerHTML = '';
+  archivesEmptyEl.classList.add('hidden');
+
+  try {
+    const response = await fetch('/archives');
+    const data = await response.json();
+    if (!response.ok || !data.ok) {
+      throw new Error(data?.error || 'Failed to load archives');
+    }
+
+    const archives = data.archives || [];
+    if (!archives.length) {
+      archivesEmptyEl.classList.remove('hidden');
+      return;
+    }
+
+    archives.forEach((entry) => {
+      const item = document.createElement('li');
+      item.className = 'archive-item';
+
+      const info = document.createElement('div');
+      info.className = 'archive-item-info';
+      const title = document.createElement('div');
+      title.className = 'archive-item-title';
+      title.textContent = entry.label || 'Archived game';
+      const meta = document.createElement('div');
+      meta.className = 'archive-item-meta';
+      const playerLine = (entry.players || [])
+        .map((p) => `${p.name} (${p.score})`)
+        .join(' · ');
+      meta.textContent = `${formatArchiveDate(entry.archivedAt)} · ${entry.moveCount || 0} moves · ${entry.boardSize}×${entry.boardSize}${playerLine ? ` · ${playerLine}` : ''}`;
+      info.appendChild(title);
+      info.appendChild(meta);
+
+      const resumeBtn = document.createElement('button');
+      resumeBtn.type = 'button';
+      resumeBtn.className = 'action-btn primary-btn archive-resume-btn';
+      resumeBtn.textContent = 'Resume';
+      resumeBtn.addEventListener('click', () => resumeArchivedGame(entry));
+
+      item.appendChild(info);
+      item.appendChild(resumeBtn);
+      archivesListEl.appendChild(item);
+    });
+  } catch (error) {
+    console.error(error);
+    archivesEmptyEl.textContent = error.message || 'Could not load archives.';
+    archivesEmptyEl.classList.remove('hidden');
+  }
+}
+
+function hideArchivesOverlay() {
+  archivesOverlayEl.classList.add('hidden');
+  appShellEl.classList.remove('blurred');
+}
+
+async function resumeArchivedGame(entry) {
+  const label = entry?.label || 'saved game';
+  let parkCurrent = true;
+
+  if (hasActiveGameProgress(lastState)) {
+    const ok = window.confirm(
+      `Resume "${label}"?\n\nYour current game will be parked in Saved Games first so you can return to it later.`,
+    );
+    if (!ok) {
+      return;
+    }
+  } else {
+    parkCurrent = false;
+  }
+
+  try {
+    const response = await fetch('/restore', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ archiveId: entry.id, parkCurrent }),
+    });
+    const data = await response.json();
+    if (!response.ok || !data.ok) {
+      throw new Error(data?.error || 'Failed to resume game');
+    }
+
+    hideArchivesOverlay();
+    hideGridSizeOverlay();
+    pendingPlacements = {};
+    universalTileSelections = {};
+    previewScoreData = null;
+    shuffledRack = null;
+
+    if (data.boardSize) {
+      updateBoardSize(data.boardSize);
+    }
+
+    if (playerName && playerName.trim()) {
+      await attemptRejoin();
+    } else {
+      showJoinOverlay();
+    }
+
+    await fetchState();
+    if (!playerId && lastState?.rejoinOpen) {
+      showJoinOverlay();
+    } else {
+      hideJoinOverlay();
+    }
+
+    let message = `Resumed "${data.label}".`;
+    if (data.parkedCurrent?.label) {
+      message += ` Previous game saved as "${data.parkedCurrent.label}".`;
+    }
+    updateStatus(message, false);
+  } catch (error) {
+    console.error(error);
+    updateStatus(error.message || 'Failed to resume game.', true);
   }
 }
 
@@ -667,15 +1019,22 @@ async function fetchState() {
     }
     
     if (playerId && !data.yourRack) {
-      // Server no longer recognises this player.
+      if (data.rejoinOpen) {
+        isFetchingState = false;
+        const rejoined = await attemptRejoin();
+        isFetchingState = true;
+        if (rejoined) {
+          return;
+        }
+      }
+
       pendingPlacements = {};
       shuffledRack = null;
       playerId = null;
       localStorage.removeItem(STORAGE_KEYS.playerId);
-      updateStatus('You have been removed from the game. Join again to continue.', true);
+      updateStatus('Session expired. Rejoin with your name to continue.', true);
       playerNameInput.value = playerName || '';
-      
-      // Check if should show grid size overlay
+
       const gameActive = data.gameActive;
       const hasPlayers = data.lobbyPlayers && data.lobbyPlayers.length > 0;
       if (!gameActive && !hasPlayers) {
@@ -683,8 +1042,8 @@ async function fetchState() {
       } else {
         showJoinOverlay();
       }
-      stopPolling();
-      startPolling();
+      lastState = data;
+      redraw();
       return;
     }
     
@@ -726,6 +1085,7 @@ function renderLobbyStatus(state) {
       ? Boolean(state.joinOpen)
       : !Boolean(state.gameActive)
     : false;
+  const rejoinOpen = Boolean(state && state.rejoinOpen);
   const players = state && Array.isArray(state.lobbyPlayers)
     ? state.lobbyPlayers
     : state && Array.isArray(state.players)
@@ -733,7 +1093,16 @@ function renderLobbyStatus(state) {
     : [];
 
   if (joinSubmitBtn) {
-    joinSubmitBtn.disabled = !joinOpen;
+    joinSubmitBtn.disabled = !joinOpen && !rejoinOpen;
+    joinSubmitBtn.textContent = rejoinOpen ? 'Rejoin Game' : 'Join Game';
+  }
+
+  if (joinTitleEl) {
+    joinTitleEl.textContent = rejoinOpen ? 'Rejoin Scrabble' : 'Join Scrabble';
+  }
+
+  if (rejoinHintEl) {
+    rejoinHintEl.classList.toggle('hidden', !rejoinOpen);
   }
 
   if (lobbyStatusEl) {
@@ -742,7 +1111,14 @@ function renderLobbyStatus(state) {
       const names = players
         .map((player) => player && player.name)
         .filter((value) => Boolean(value));
-      if (joinOpen) {
+      if (rejoinOpen) {
+        if (names.length === 0) {
+          message = 'Game in progress.';
+        } else {
+          const plural = names.length === 1 ? '' : 's';
+          message = `Game in progress — tap your name to rejoin (${names.join(', ')}).`;
+        }
+      } else if (joinOpen) {
         if (names.length === 0) {
           message = 'No game running yet. Join to start one!';
         } else if (names.length === 1) {
@@ -771,14 +1147,32 @@ function renderLobbyStatus(state) {
         }
         const item = document.createElement('li');
         item.className = 'lobby-player-pill';
-        if (!joinOpen) {
+        if (rejoinOpen) {
+          item.classList.add('in-progress', 'rejoinable');
+          item.setAttribute('role', 'button');
+          item.setAttribute('tabindex', '0');
+          item.title = `Continue as ${player.name || 'Player'}`;
+        } else if (!joinOpen) {
           item.classList.add('in-progress');
         }
         const name = player.name || 'Player';
-        if (!joinOpen && typeof player.score === 'number') {
+        if ((rejoinOpen || !joinOpen) && typeof player.score === 'number') {
           item.textContent = `${name} (${player.score})`;
         } else {
           item.textContent = name;
+        }
+        if (rejoinOpen && player.id) {
+          const rejoinAsPlayer = () => {
+            playerNameInput.value = name;
+            joinGame(name, player.id);
+          };
+          item.addEventListener('click', rejoinAsPlayer);
+          item.addEventListener('keydown', (event) => {
+            if (event.key === 'Enter' || event.key === ' ') {
+              event.preventDefault();
+              rejoinAsPlayer();
+            }
+          });
         }
         lobbyPlayerListEl.appendChild(item);
       });
@@ -1282,54 +1676,227 @@ function parseDragPayload(dataTransfer) {
   }
 }
 
+function restoreDragSourceTile(tile) {
+  if (!tile) {
+    return;
+  }
+  tile.classList.remove('picking-up', 'show-points', 'dragging-source', 'shake');
+  tile.style.opacity = '';
+  tile.style.visibility = '';
+  tile.style.transform = '';
+}
+
+function restoreBoardTileAfterFailedDrop(payload) {
+  if (!payload || payload.source !== 'board' || !payload.cellKey) {
+    return;
+  }
+  if (pendingPlacements[payload.cellKey]) {
+    return;
+  }
+  const saved = payload.savedPlacement;
+  if (!saved) {
+    return;
+  }
+  pendingPlacements[payload.cellKey] = { ...saved };
+  redraw();
+}
+
+function normalizeDropPoint(touchOrPoint) {
+  if (!touchOrPoint) {
+    return null;
+  }
+  if (touchOrPoint.clientX != null) {
+    return { x: touchOrPoint.clientX, y: touchOrPoint.clientY };
+  }
+  if (touchOrPoint.x != null && touchOrPoint.y != null) {
+    return { x: touchOrPoint.x, y: touchOrPoint.y };
+  }
+  return null;
+}
+
+function installTouchDragSafetyHandlers() {
+  window.addEventListener('blur', handleTouchDragSafetyInterrupt);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      handleTouchDragSafetyInterrupt();
+    }
+  });
+  window.addEventListener('contextmenu', handleTouchDragSafetyInterrupt);
+}
+
+function handleTouchDragSafetyInterrupt() {
+  if (!touchDragState) {
+    return;
+  }
+  finishTouchDrag(touchLatestPoint);
+}
+
+function dragPointFromEvent(event) {
+  if (event?.clientX != null && event?.clientY != null) {
+    return { x: event.clientX, y: event.clientY };
+  }
+  const touch = event?.changedTouches?.[0] || event?.touches?.[0];
+  if (touch) {
+    return { x: touch.clientX, y: touch.clientY };
+  }
+  return null;
+}
+
+function dragPointerIdFromEvent(event) {
+  if (event?.pointerId != null) {
+    return event.pointerId;
+  }
+  const touch = event?.changedTouches?.[0] || event?.touches?.[0];
+  return touch?.identifier ?? null;
+}
+
+function isTouchIdentifierActive(id, touchList) {
+  if (id == null || !touchList) {
+    return false;
+  }
+  for (let i = 0; i < touchList.length; i += 1) {
+    if (touchList[i].identifier === id) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function noteTouchDragActivity() {
+  touchLastActivityAt = Date.now();
+  touchAutoScrollLastMoveAt = touchLastActivityAt;
+}
+
+function attachTouchDragListeners() {
+  if (usePointerDrag) {
+    window.addEventListener('pointermove', handleTileTouchMove, TOUCH_DRAG_LISTENER_OPTS);
+    window.addEventListener('pointerup', handleTileTouchEnd, TOUCH_DRAG_LISTENER_OPTS);
+    window.addEventListener('pointercancel', handleTileTouchCancel, TOUCH_DRAG_LISTENER_OPTS);
+    return;
+  }
+  window.addEventListener('touchmove', handleTileTouchMove, TOUCH_DRAG_LISTENER_OPTS);
+  window.addEventListener('touchend', handleTileTouchEnd, TOUCH_DRAG_LISTENER_OPTS);
+  window.addEventListener('touchcancel', handleTileTouchCancel, TOUCH_DRAG_LISTENER_OPTS);
+}
+
+function detachTouchDragListeners() {
+  window.removeEventListener('pointermove', handleTileTouchMove, TOUCH_DRAG_LISTENER_OPTS);
+  window.removeEventListener('pointerup', handleTileTouchEnd, TOUCH_DRAG_LISTENER_OPTS);
+  window.removeEventListener('pointercancel', handleTileTouchCancel, TOUCH_DRAG_LISTENER_OPTS);
+  window.removeEventListener('touchmove', handleTileTouchMove, TOUCH_DRAG_LISTENER_OPTS);
+  window.removeEventListener('touchend', handleTileTouchEnd, TOUCH_DRAG_LISTENER_OPTS);
+  window.removeEventListener('touchcancel', handleTileTouchCancel, TOUCH_DRAG_LISTENER_OPTS);
+}
+
+function releaseTouchDragCapture(tile, pointerId) {
+  if (!tile?.releasePointerCapture || pointerId == null) {
+    return;
+  }
+  try {
+    if (!tile.hasPointerCapture || tile.hasPointerCapture(pointerId)) {
+      tile.releasePointerCapture(pointerId);
+    }
+  } catch (_err) {
+    // Capture may already be released if the browser took over the gesture.
+  }
+}
+
+function startTouchDragWatchdog() {
+  stopTouchDragWatchdog();
+  if (!usePointerDrag) {
+    return;
+  }
+  touchDragWatchdogTimer = window.setInterval(() => {
+    const state = touchDragState;
+    if (!state) {
+      stopTouchDragWatchdog();
+      return;
+    }
+    if (touchPrimaryId == null || !state.tile?.hasPointerCapture) {
+      return;
+    }
+    if (state.tile.hasPointerCapture(touchPrimaryId)) {
+      return;
+    }
+    if (Date.now() - touchLastActivityAt < TOUCH_DRAG_STALL_MS) {
+      return;
+    }
+    finishTouchDrag(touchLatestPoint);
+  }, 200);
+}
+
+function stopTouchDragWatchdog() {
+  if (touchDragWatchdogTimer != null) {
+    window.clearInterval(touchDragWatchdogTimer);
+    touchDragWatchdogTimer = null;
+  }
+}
+
 function handleTileTouchStart(event, tile, payload) {
   if (!payload || tile.classList.contains('locked') || !canPlayThisTurn) {
     return;
   }
   // Ignore additional fingers if a drag is already in progress.
   if (touchDragState) {
-    return;
+    cleanupTouchDrag();
   }
   // Only handle single-finger gestures; let the browser handle multi-touch (pinch/zoom).
   if (event.touches && event.touches.length > 1) {
     return;
   }
-  const touch = event.touches && event.touches[0];
-  if (!touch) {
+  const point = dragPointFromEvent(event);
+  if (!point) {
     return;
   }
   event.preventDefault();
-  touchPrimaryId = touch.identifier;
+  touchPrimaryId = dragPointerIdFromEvent(event);
   currentDragTile = tile;
   tile.classList.remove('shake');
 
-  // Add pickup animation to the original tile (both rack and board)
-  tile.classList.add('picking-up');
+  if (usePointerDrag && touchPrimaryId != null && tile.setPointerCapture) {
+    try {
+      tile.setPointerCapture(touchPrimaryId);
+    } catch (_err) {
+      // Continue without capture; window-level listeners still handle the drag.
+    }
+  }
+
+  document.body.classList.add('touch-drag-active');
+
+  // Hide the source tile; the shadow is the only visible copy while dragging
+  tile.classList.add('dragging-source');
 
   // Store starting position to detect minimum drag distance
-  touchStartPosition = { x: touch.clientX, y: touch.clientY };
-  touchLatestPoint = { x: touch.clientX, y: touch.clientY };
+  touchStartPosition = { ...point };
+  touchLatestPoint = { ...point };
   touchLastHoverKey = null;
+  noteTouchDragActivity();
 
   const shadow = tile.cloneNode(true);
   shadow.classList.add('drag-shadow');
+  shadow.classList.remove('picking-up', 'shake', 'dragging-source');
   shadow.style.width = `${tile.offsetWidth}px`;
   shadow.style.height = `${tile.offsetHeight}px`;
-  shadow.style.willChange = 'left, top';
-  shadow.dataset.x = String(touch.clientX);
-  shadow.dataset.y = String(touch.clientY);
-
-  // Add picking-up animation to the shadow as well
-  shadow.classList.add('picking-up');
+  shadow.style.willChange = 'left, top, transform';
+  shadow.style.margin = '0';
+  shadow.dataset.x = String(point.x);
+  shadow.dataset.y = String(point.y);
 
   document.body.appendChild(shadow);
-  updateTouchShadowPosition(shadow, touch.clientX, touch.clientY);
+  updateTouchShadowPosition(shadow, point.x, point.y);
 
-  touchDragState = { tile, payload, shadow, hasMoved: false };
+  const dragPayload = { ...payload };
+  if (payload.source === 'board' && payload.cellKey) {
+    const existing = pendingPlacements[payload.cellKey];
+    if (existing) {
+      dragPayload.savedPlacement = { ...existing };
+    }
+  }
 
-  document.addEventListener('touchmove', handleTileTouchMove, { passive: false });
-  document.addEventListener('touchend', handleTileTouchEnd, { passive: false });
-  document.addEventListener('touchcancel', handleTileTouchCancel, { passive: false });
+  touchDragState = { tile, payload: dragPayload, shadow, hasMoved: false };
+
+  attachTouchDragListeners();
+  startTouchDragWatchdog();
 }
 
 // Find the touch we started with from a TouchList; falls back to first touch.
@@ -1348,15 +1915,25 @@ function startTouchAutoScrollLoop() {
   const step = () => {
     touchAutoScrollRaf = null;
     if (!touchDragState) return;
+    if (Date.now() - touchAutoScrollLastMoveAt > 140) {
+      stopTouchAutoScrollLoop();
+      return;
+    }
     const { x: vx, y: vy } = touchAutoScrollVec;
     if (vx !== 0 || vy !== 0) {
       window.scrollBy(vx, vy);
       // After scrolling, refresh shadow + hover at the latest known point so the
       // drop target keeps pace with the viewport.
       if (touchLatestPoint && touchDragState && touchDragState.shadow) {
-        updateTouchShadowPosition(touchDragState.shadow, touchLatestPoint.x, touchLatestPoint.y);
+        updateTouchShadowPosition(
+          touchDragState.shadow,
+          touchLatestPoint.x,
+          touchLatestPoint.y,
+        );
         if (touchDragState.hasMoved) {
-          updateTouchHoverThrottled(touchLatestPoint);
+          const aim = getTouchDragAimPoint(touchDragState.shadow);
+          updateTouchHoverThrottled(aim);
+          updateTouchMagnifier(touchLatestPoint);
         }
       }
       touchAutoScrollRaf = requestAnimationFrame(step);
@@ -1416,7 +1993,11 @@ function updateTouchHoverThrottled(point) {
     }
   }
   if (!dropResult) {
-    dropResult = locateBoardDrop({ clientX: point.x, clientY: point.y }, null);
+    dropResult = locateBoardDrop(
+      { clientX: point.x, clientY: point.y },
+      null,
+      touchDragState?.payload,
+    );
   }
   if (dropResult) {
     nextKey = makeCellKey(dropResult.row, dropResult.col);
@@ -1435,6 +2016,7 @@ function updateTouchHoverThrottled(point) {
     const cell = boardEl.children[idx];
     if (cell) cell.classList.add('drag-hover');
   }
+  syncTouchMagnifierHover();
 }
 
 function handleTileTouchMove(event) {
@@ -1442,16 +2024,32 @@ function handleTileTouchMove(event) {
   if (!state) {
     return;
   }
-  const touch = findTrackedTouch(event.touches);
-  if (!touch) {
-    return;
+
+  let point = null;
+  if (usePointerDrag && event.pointerId != null) {
+    if (touchPrimaryId != null && event.pointerId !== touchPrimaryId) {
+      return;
+    }
+    point = { x: event.clientX, y: event.clientY };
+  } else {
+    const touch = findTrackedTouch(event.touches);
+    if (touch) {
+      point = { x: touch.clientX, y: touch.clientY };
+    } else if (touchLatestPoint) {
+      // Keep the shadow moving if the browser briefly drops this touch from the list.
+      point = { ...touchLatestPoint };
+    } else {
+      return;
+    }
   }
+
   event.preventDefault();
+  noteTouchDragActivity();
 
   // Check if we've moved enough to consider this a drag
   if (!state.hasMoved && touchStartPosition) {
-    const dx = touch.clientX - touchStartPosition.x;
-    const dy = touch.clientY - touchStartPosition.y;
+    const dx = point.x - touchStartPosition.x;
+    const dy = point.y - touchStartPosition.y;
     const distance = Math.sqrt(dx * dx + dy * dy);
     if (distance > MIN_DRAG_DISTANCE) {
       state.hasMoved = true;
@@ -1459,12 +2057,12 @@ function handleTileTouchMove(event) {
   }
 
   // Stash the latest touch point so rAF / auto-scroll can read it.
-  touchLatestPoint = { x: touch.clientX, y: touch.clientY };
-  state.shadow.dataset.x = String(touch.clientX);
-  state.shadow.dataset.y = String(touch.clientY);
+  touchLatestPoint = { x: point.x, y: point.y };
+  state.shadow.dataset.x = String(point.x);
+  state.shadow.dataset.y = String(point.y);
 
   // Trigger edge auto-scroll based on distance from viewport edges.
-  updateTouchAutoScroll(touch.clientX, touch.clientY);
+  updateTouchAutoScroll(point.x, point.y);
 
   // rAF-throttle the actual DOM updates (shadow position + hover) — avoids jank.
   if (touchMoveRaf == null) {
@@ -1475,7 +2073,9 @@ function handleTileTouchMove(event) {
       if (!s || !p) return;
       updateTouchShadowPosition(s.shadow, p.x, p.y);
       if (s.hasMoved) {
-        updateTouchHoverThrottled(p);
+        const aim = getTouchDragAimPoint(s.shadow);
+        updateTouchHoverThrottled(aim);
+        updateTouchMagnifier(p);
       }
     });
   }
@@ -1486,66 +2086,67 @@ function handleTileTouchEnd(event) {
   if (!state) {
     return;
   }
-  const touch = findTrackedTouch(event.changedTouches);
-  // Only consume the end of the tracked finger; let other fingers behave normally.
-  if (touch && touchPrimaryId != null && touch.identifier !== touchPrimaryId) {
-    return;
-  }
-  event.preventDefault();
-  const payload = state.payload;
-  const tile = state.tile;
-  const shadow = state.shadow;
-  const hasMoved = state.hasMoved;
-  
-  // Remove picking-up animation and point visibility class
-  if (tile) {
-    tile.classList.remove('picking-up');
-    tile.classList.remove('show-points');
-  }
-  
-  // Clean up before processing drop
-  cleanupTouchDrag();
-  touchStartPosition = null;
-  
-  if (!touch) {
-    currentDragTile = null;
-    return;
-  }
-  
-  // If we haven't moved enough, treat it as a tap, not a drag
-  if (!hasMoved) {
-    currentDragTile = null;
-    return;
-  }
-  
-  const target = document.elementFromPoint(touch.clientX, touch.clientY);
-  currentDragTile = tile;
-  
-  // More lenient drop processing for mobile
-  const dropSuccess = processTouchDropTarget(target, payload, touch, shadow);
-  if (!dropSuccess) {
-    // Don't show error message for failed drops on mobile to avoid annoyance
-    // Only show error if it's clearly a user mistake
-    const rackTarget = target?.closest && target.closest('#rack');
-    if (!rackTarget) {
-      const boardTarget = target?.closest && target.closest('#board');
-      if (!boardTarget) {
-        handleInvalidPlacement('Place tiles on the board or rack.');
+
+  if (usePointerDrag) {
+    if (event.pointerId != null && touchPrimaryId != null && event.pointerId !== touchPrimaryId) {
+      return;
+    }
+  } else {
+    const touch = findTrackedTouch(event.changedTouches);
+    if (touch && touchPrimaryId != null && touch.identifier !== touchPrimaryId) {
+      if (isTouchIdentifierActive(touchPrimaryId, event.touches)) {
+        return;
       }
     }
   }
-  currentDragTile = null;
+
+  event.preventDefault();
+  const finger = dragPointFromEvent(event) || touchLatestPoint;
+  if (finger && state.shadow) {
+    updateTouchShadowPosition(state.shadow, finger.x, finger.y);
+  }
+  finishTouchDrag(getTouchDragAimPoint(state.shadow));
 }
 
 function handleTileTouchCancel() {
-  // Remove picking-up animation and point visibility from current tile
-  if (currentDragTile) {
-    currentDragTile.classList.remove('picking-up');
-    currentDragTile.classList.remove('show-points');
+  finishTouchDrag(touchLatestPoint, { cancelled: true });
+}
+
+function finishTouchDrag(dropPoint, options = {}) {
+  const state = touchDragState;
+  if (!state) {
+    return;
   }
-  cleanupTouchDrag();
-  touchStartPosition = null;
-  currentDragTile = null;
+
+  const { tile, payload, shadow, hasMoved } = state;
+  const normalizedDrop =
+    normalizeDropPoint(dropPoint) ||
+    getTouchDragAimPoint(shadow) ||
+    touchLatestPoint;
+
+  try {
+    if (options.cancelled || !hasMoved || !normalizedDrop) {
+      if (options.cancelled) {
+        restoreBoardTileAfterFailedDrop(payload);
+      }
+      return;
+    }
+
+    currentDragTile = tile;
+    const target = document.elementFromPoint(normalizedDrop.x, normalizedDrop.y);
+    const dropSuccess = processTouchDropTarget(target, payload, normalizedDrop, shadow);
+    if (!dropSuccess) {
+      restoreBoardTileAfterFailedDrop(payload);
+      if (tile?.isConnected) {
+        triggerTileShake(tile);
+      }
+    }
+  } finally {
+    restoreDragSourceTile(tile);
+    cleanupTouchDrag();
+    currentDragTile = null;
+    touchStartPosition = null;
+  }
 }
 
 // Legacy helper retained for any external callers; the new path uses
@@ -1556,27 +2157,21 @@ function updateTouchHover(touch) {
 
 function cleanupTouchDrag() {
   const state = touchDragState;
+  if (state) {
+    state.magnifierCloneReady = false;
+    state.magnifierClonePending = false;
+    state.magnifierZoom = null;
+  }
+  releaseTouchDragCapture(state?.tile, touchPrimaryId);
+  restoreDragSourceTile(state?.tile);
+
   if (state?.shadow) {
-    // Remove shadow element safely
-    try {
-      if (state.shadow.parentNode) {
-        state.shadow.parentNode.removeChild(state.shadow);
-      }
-    } catch (e) {
-      console.warn('Failed to remove shadow element:', e);
-    }
+    state.shadow.remove();
   }
 
-  // Remove all ghost shadows that might be left over
-  const ghostShadows = document.querySelectorAll('.drag-shadow');
-  ghostShadows.forEach(ghost => {
-    try {
-      if (ghost.parentNode) {
-        ghost.parentNode.removeChild(ghost);
-      }
-    } catch (e) {
-      console.warn('Failed to remove ghost shadow:', e);
-    }
+  // Remove any drag shadows left in the DOM (e.g. missed touchend)
+  document.querySelectorAll('.drag-shadow').forEach((ghost) => {
+    ghost.remove();
   });
 
   // Clear all hover states
@@ -1590,25 +2185,260 @@ function cleanupTouchDrag() {
     touchMoveRaf = null;
   }
   stopTouchAutoScrollLoop();
+  stopTouchDragWatchdog();
+  hideTouchMagnifier();
+  document.body.classList.remove('touch-drag-active');
   touchPrimaryId = null;
   touchLatestPoint = null;
   touchLastHoverKey = null;
+  touchLastActivityAt = 0;
+  touchAutoScrollLastMoveAt = 0;
 
-  document.removeEventListener('touchmove', handleTileTouchMove);
-  document.removeEventListener('touchend', handleTileTouchEnd);
-  document.removeEventListener('touchcancel', handleTileTouchCancel);
+  detachTouchDragListeners();
   touchDragState = null;
+}
+
+function touchDragShadowTransform(magnified) {
+  const gap = TOUCH_DRAG_TILE_GAP_PX;
+  const lift = TOUCH_DRAG_TILE_OFFSET_Y_PX;
+  const scale = magnified ? ' scale(1.35)' : '';
+  return `translate(calc(-100% - ${gap}px), calc(-50% - ${lift}px))${scale}`;
+}
+
+// Center of the dragged tile (for normal touch drag without zoom lens).
+function getTouchDragTilePoint(shadow) {
+  if (shadow?.isConnected) {
+    const rect = shadow.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) {
+      return {
+        x: rect.left + rect.width / 2,
+        y: rect.top + rect.height / 2,
+      };
+    }
+  }
+  return touchLatestPoint ? { ...touchLatestPoint } : null;
+}
+
+function shouldAimTouchDragAtFinger() {
+  if (!shouldUseTouchMagnifier() || !isDragMagnifierEnabled()) {
+    return false;
+  }
+  if (!touchLatestPoint) {
+    return false;
+  }
+  return isPointNearBoardArea(touchLatestPoint.x, touchLatestPoint.y);
+}
+
+function getTouchDragAimPoint(shadow) {
+  const finger = touchLatestPoint ? { ...touchLatestPoint } : null;
+  if (shouldAimTouchDragAtFinger()) {
+    return finger;
+  }
+  return getTouchDragTilePoint(shadow) || finger;
 }
 
 function updateTouchShadowPosition(shadow, x, y) {
   if (!shadow) {
     return;
   }
+  const magnified = shadow.classList.contains('drag-shadow-magnified');
+  shadow.style.setProperty('--drag-finger-gap', `${TOUCH_DRAG_TILE_GAP_PX}px`);
+  shadow.style.setProperty('--drag-finger-lift', `${TOUCH_DRAG_TILE_OFFSET_Y_PX}px`);
   shadow.style.left = `${x}px`;
   shadow.style.top = `${y}px`;
+  shadow.style.setProperty('transform', touchDragShadowTransform(magnified), 'important');
 }
 
-function processTouchDropTarget(target, payload, touch, shadow) {
+function isDragMagnifierEnabled() {
+  const stored = localStorage.getItem(STORAGE_KEYS.dragMagnifier);
+  if (stored === null) {
+    return true;
+  }
+  return stored !== '0';
+}
+
+function setDragMagnifierEnabled(enabled) {
+  localStorage.setItem(STORAGE_KEYS.dragMagnifier, enabled ? '1' : '0');
+}
+
+function shouldUseTouchMagnifier() {
+  if (!isDragMagnifierEnabled()) {
+    return false;
+  }
+  return (
+    window.matchMedia('(pointer: coarse)').matches ||
+    window.matchMedia('(hover: none)').matches ||
+    window.innerWidth < 900
+  );
+}
+
+function ensureTouchMagnifier() {
+  if (touchMagnifierRoot) {
+    return;
+  }
+  touchMagnifierRoot = document.createElement('div');
+  touchMagnifierRoot.className = 'touch-drag-magnifier hidden';
+  touchMagnifierRoot.setAttribute('aria-hidden', 'true');
+  touchMagnifierScaler = document.createElement('div');
+  touchMagnifierScaler.className = 'touch-drag-magnifier-scaler';
+  touchMagnifierRoot.appendChild(touchMagnifierScaler);
+  const reticle = document.createElement('div');
+  reticle.className = 'touch-drag-magnifier-reticle';
+  touchMagnifierRoot.appendChild(reticle);
+  document.body.appendChild(touchMagnifierRoot);
+}
+
+function isPointNearBoardArea(x, y) {
+  const boardRect = boardEl.getBoundingClientRect();
+  const t = TOUCH_BOARD_PROXIMITY_PX;
+  return (
+    x >= boardRect.left - t &&
+    x <= boardRect.right + t &&
+    y >= boardRect.top - t &&
+    y <= boardRect.bottom + t
+  );
+}
+
+function touchMagnifierZoomForBoard(boardRect) {
+  const cellWidth = boardRect.width / BOARD_SIZE;
+  return Math.min(
+    TOUCH_MAGNIFIER_ZOOM_MAX,
+    Math.max(TOUCH_MAGNIFIER_ZOOM_MIN, 52 / Math.max(cellWidth, 12)),
+  );
+}
+
+function pickMagnifierAnchorLeftOfFinger(x, y, lensW, lensH) {
+  const vw = window.visualViewport?.width || window.innerWidth;
+  const vh = window.visualViewport?.height || window.innerHeight;
+  const offsetTop = window.visualViewport?.offsetTop || 0;
+  let left = x - lensW - TOUCH_MAGNIFIER_FINGER_GAP_PX;
+  let top = y - lensH / 2;
+  left = Math.max(8, Math.min(left, vw - lensW - 8));
+  top = Math.max(offsetTop + 8, Math.min(top, offsetTop + vh - lensH - 8));
+  return { left, top };
+}
+
+function refreshTouchMagnifierClone() {
+  if (!touchMagnifierScaler) {
+    return;
+  }
+  touchMagnifierScaler.querySelectorAll('.board').forEach((node) => node.remove());
+  const clone = boardEl.cloneNode(true);
+  clone.removeAttribute('id');
+  clone.setAttribute('aria-hidden', 'true');
+  touchMagnifierScaler.appendChild(clone);
+  syncTouchMagnifierHover();
+}
+
+function syncTouchMagnifierHover() {
+  const clone = touchMagnifierScaler?.querySelector('.board');
+  if (!clone) {
+    return;
+  }
+  for (let i = 0; i < boardEl.children.length; i += 1) {
+    const live = boardEl.children[i];
+    const copy = clone.children[i];
+    if (!copy) {
+      continue;
+    }
+    copy.classList.toggle('drag-hover', live.classList.contains('drag-hover'));
+  }
+}
+
+function hideTouchMagnifier() {
+  if (touchMagnifierRoot) {
+    touchMagnifierRoot.classList.add('hidden');
+  }
+  const shadow = touchDragState?.shadow;
+  if (shadow) {
+    shadow.classList.remove('drag-shadow-magnified');
+    if (touchLatestPoint) {
+      updateTouchShadowPosition(shadow, touchLatestPoint.x, touchLatestPoint.y);
+    }
+  }
+}
+
+function positionTouchMagnifier(point) {
+  if (!touchMagnifierRoot || !touchMagnifierScaler || !point) {
+    return;
+  }
+  const state = touchDragState;
+  if (!state) {
+    return;
+  }
+  const lensW = TOUCH_MAGNIFIER_SIZE_PX;
+  const lensH = TOUCH_MAGNIFIER_SIZE_PX;
+  const boardRect = boardEl.getBoundingClientRect();
+  if (state.magnifierZoom == null) {
+    state.magnifierZoom = touchMagnifierZoomForBoard(boardRect);
+  }
+  const anchor = pickMagnifierAnchorLeftOfFinger(point.x, point.y, lensW, lensH);
+  const zoom = state.magnifierZoom;
+  touchMagnifierRoot.style.width = `${lensW}px`;
+  touchMagnifierRoot.style.height = `${lensH}px`;
+  touchMagnifierRoot.style.left = `${anchor.left}px`;
+  touchMagnifierRoot.style.top = `${anchor.top}px`;
+
+  // Magnifier follows the finger; drop targeting uses the tile center separately.
+  const bx = point.x - boardRect.left;
+  const by = point.y - boardRect.top;
+  touchMagnifierScaler.style.left = `${lensW / 2 - bx * zoom}px`;
+  touchMagnifierScaler.style.top = `${lensH / 2 - by * zoom}px`;
+  touchMagnifierScaler.style.transform = `scale(${zoom})`;
+  syncTouchMagnifierHover();
+}
+
+function scheduleTouchMagnifierClone() {
+  const state = touchDragState;
+  if (!state || state.magnifierCloneReady || state.magnifierClonePending) {
+    return;
+  }
+  state.magnifierClonePending = true;
+  requestAnimationFrame(() => {
+    const live = touchDragState;
+    if (!live) {
+      return;
+    }
+    live.magnifierClonePending = false;
+    if (!live.hasMoved) {
+      return;
+    }
+    refreshTouchMagnifierClone();
+    live.magnifierCloneReady = true;
+    if (touchLatestPoint) {
+      positionTouchMagnifier(touchLatestPoint);
+    }
+  });
+}
+
+function updateTouchMagnifier(point) {
+  if (!point || !shouldUseTouchMagnifier() || !touchDragState?.hasMoved) {
+    hideTouchMagnifier();
+    return;
+  }
+  if (!isPointNearBoardArea(point.x, point.y)) {
+    hideTouchMagnifier();
+    return;
+  }
+
+  ensureTouchMagnifier();
+  const state = touchDragState;
+  if (!state.magnifierCloneReady) {
+    scheduleTouchMagnifierClone();
+    if (!touchMagnifierScaler.querySelector('.board')) {
+      return;
+    }
+  }
+
+  touchMagnifierRoot.classList.remove('hidden');
+  state.shadow?.classList.add('drag-shadow-magnified');
+  if (state.shadow && touchLatestPoint) {
+    updateTouchShadowPosition(state.shadow, touchLatestPoint.x, touchLatestPoint.y);
+  }
+  positionTouchMagnifier(point);
+}
+
+function processTouchDropTarget(target, payload, touchOrPoint, shadow) {
   if (!payload) {
     return false;
   }
@@ -1620,29 +2450,18 @@ function processTouchDropTarget(target, payload, touch, shadow) {
     }
   }
 
-  const dropResult = locateBoardDrop(touch, shadow);
+  const dropResult = locateBoardDrop(touchOrPoint, shadow, payload);
   if (dropResult) {
-    const placed = placeTileFromPayload(payload, dropResult.row, dropResult.col);
-    if (!placed && payload.source === 'board') {
-      return true;
-    }
-    if (!placed && payload.source === 'rack') {
-      return true;
-    }
-    return placed;
-  }
-
-  if (payload.source === 'board') {
-    returnTileToRack(payload);
-    return true;
+    return placeTileFromPayload(payload, dropResult.row, dropResult.col);
   }
 
   return false;
 }
 
-function locateBoardDrop(touch, shadow) {
-  const x = touch?.clientX ?? (shadow ? Number(shadow.dataset.x) : NaN);
-  const y = touch?.clientY ?? (shadow ? Number(shadow.dataset.y) : NaN);
+function locateBoardDrop(touchOrPoint, shadow, payload) {
+  const point = getTouchDragAimPoint(shadow) || normalizeDropPoint(touchOrPoint);
+  const x = point?.x;
+  const y = point?.y;
   if (x == null || y == null || isNaN(x) || isNaN(y)) {
     return null;
   }
@@ -1656,7 +2475,7 @@ function locateBoardDrop(touch, shadow) {
       const r = parseInt(cell.dataset.row, 10);
       const c = parseInt(cell.dataset.col, 10);
       if (Number.isFinite(r) && Number.isFinite(c)) {
-        return { row: r, col: c };
+        return resolveTargetCell(r, c, payload);
       }
     }
   }
@@ -1693,12 +2512,11 @@ function locateBoardDrop(touch, shadow) {
   const dy = (y - centerY) / cellHeight;
   const distance = Math.sqrt(dx * dx + dy * dy);
 
-  // Even more lenient distance check for mobile
   if (distance > TOUCH_SNAP_DISTANCE) {
     return null;
   }
 
-  return { row, col };
+  return resolveTargetCell(row, col, payload);
 }
 
 function resolveTargetCell(row, col, payload) {
@@ -1844,13 +2662,26 @@ function createTile(letter, options = {}) {
       // try to scroll/zoom while we're starting a drag. Far more reliable than
       // relying on preventDefault alone across browsers.
       tile.style.touchAction = 'none';
-      tile.addEventListener(
-        'touchstart',
-        (event) => {
-          handleTileTouchStart(event, tile, buildPayload());
-        },
-        { passive: false },
-      );
+      if (usePointerDrag) {
+        tile.addEventListener(
+          'pointerdown',
+          (event) => {
+            if (event.pointerType === 'mouse') {
+              return;
+            }
+            handleTileTouchStart(event, tile, buildPayload());
+          },
+          { passive: false },
+        );
+      } else {
+        tile.addEventListener(
+          'touchstart',
+          (event) => {
+            handleTileTouchStart(event, tile, buildPayload());
+          },
+          { passive: false },
+        );
+      }
     }
   }
 
@@ -1864,8 +2695,15 @@ function createTile(letter, options = {}) {
   tile.addEventListener('animationend', (event) => {
     if (event.animationName === 'tile-shake') {
       tile.classList.remove('shake');
-    } else if (event.animationName === 'tile-pickup') {
+    } else if (
+      event.animationName === 'tile-pickup' ||
+      event.animationName === 'tile-pickup-board'
+    ) {
       tile.classList.remove('picking-up');
+      tile.classList.remove('dragging-source');
+      tile.style.opacity = '';
+      tile.style.visibility = '';
+      tile.style.transform = '';
     }
   });
   return tile;
@@ -2151,22 +2989,18 @@ function positionDropdownOnMobile() {
 }
 
 function toggleFullscreen() {
-  document.body.classList.toggle('fullscreen-mode');
+  const entering = !document.body.classList.contains('fullscreen-mode');
+  document.body.classList.toggle('fullscreen-mode', entering);
 
-  // Optionally, you can also request native fullscreen API
-  if (!document.fullscreenElement && document.body.classList.contains('fullscreen-mode')) {
-    // Request fullscreen if supported and user wants it
+  if (entering) {
     if (document.documentElement.requestFullscreen) {
-      document.documentElement.requestFullscreen().catch(err => {
-        console.log('Fullscreen request failed:', err);
-      });
+      document.documentElement.requestFullscreen().catch(() => {});
     }
-  } else if (document.fullscreenElement) {
-    // Exit fullscreen if currently in fullscreen
-    if (document.exitFullscreen) {
-      document.exitFullscreen();
-    }
+  } else if (document.fullscreenElement && document.exitFullscreen) {
+    document.exitFullscreen().catch(() => {});
   }
+
+  scheduleBoardRelayout();
 }
 
 // Initialise the app once the document is ready.

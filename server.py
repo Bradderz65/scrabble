@@ -3,11 +3,15 @@
 
 from __future__ import annotations
 
+import importlib
 import json
 import os
 import random
+import re
+import sys
 import threading
 import time
+import types
 import uuid
 from collections import Counter
 from functools import lru_cache
@@ -85,7 +89,168 @@ LETTER_VALUES = {
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 STATIC_ROOT = PROJECT_ROOT / "static"
-SAVE_FILE = PROJECT_ROOT / "game_save.json"
+_save_override = os.environ.get("SCRABBLE_SAVE_FILE")
+SAVE_FILE = Path(_save_override) if _save_override else PROJECT_ROOT / "game_save.json"
+_archives_override = os.environ.get("SCRABBLE_ARCHIVES_DIR")
+ARCHIVES_DIR = Path(_archives_override) if _archives_override else PROJECT_ROOT / "archives"
+_ARCHIVE_ID_PATTERN = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$")
+_PERSIST_MODULE_NAME = "_scrabble_persist"
+
+
+def _validate_archive_id(archive_id: str) -> str:
+    archive_id = archive_id.strip()
+    if not _ARCHIVE_ID_PATTERN.fullmatch(archive_id):
+        raise ValueError("Invalid archive id")
+    return archive_id
+
+
+def _archive_label_from_state(state_data: Dict[str, object]) -> str:
+    players = state_data.get("players") or {}
+    if not isinstance(players, dict) or not players:
+        return "Archived game"
+    ranked = sorted(
+        players.values(),
+        key=lambda pdata: (-int(pdata.get("score", 0)), str(pdata.get("name", ""))),
+    )
+    names = [str(pdata.get("name") or "Player") for pdata in ranked[:4]]
+    if len(names) == 1:
+        return names[0]
+    if len(names) == 2:
+        return f"{names[0]} vs {names[1]}"
+    return ", ".join(names)
+
+
+def _archive_summary(state_data: Dict[str, object], archive_id: str) -> Dict[str, object]:
+    players = state_data.get("players") or {}
+    player_rows: List[Dict[str, object]] = []
+    if isinstance(players, dict):
+        for pdata in players.values():
+            player_rows.append(
+                {
+                    "name": pdata.get("name", "Player"),
+                    "score": pdata.get("score", 0),
+                }
+            )
+        player_rows.sort(key=lambda row: (-int(row["score"]), str(row["name"])))
+
+    move_history = state_data.get("move_history") or []
+    move_count = len(move_history) if isinstance(move_history, list) else 0
+    archived_at = state_data.get("archived_at") or state_data.get("saved_at")
+
+    return {
+        "id": archive_id,
+        "label": state_data.get("label") or _archive_label_from_state(state_data),
+        "archivedAt": archived_at,
+        "boardSize": state_data.get("board_size", DEFAULT_BOARD_SIZE),
+        "moveCount": move_count,
+        "players": player_rows,
+    }
+
+
+def _persist_module() -> types.ModuleType:
+    module = sys.modules.get(_PERSIST_MODULE_NAME)
+    if module is None:
+        module = types.ModuleType(_PERSIST_MODULE_NAME)
+        sys.modules[_PERSIST_MODULE_NAME] = module
+    return module
+
+
+def _dev_reload_enabled() -> bool:
+    return os.environ.get("SCRABBLE_DEV", "1") != "0"
+
+
+def _init_game_state() -> "GameState":
+    persist = _persist_module()
+    existing = getattr(persist, "GAME_STATE", None)
+    if existing is not None:
+        return existing
+
+    game_state = GameState()
+    if game_state.load_from_file():
+        print("Resuming saved game")
+    else:
+        print("Starting new game")
+    persist.GAME_STATE = game_state
+    return game_state
+
+
+def _sync_tracked_mtime() -> None:
+    persist = _persist_module()
+    try:
+        persist.server_mtime = (PROJECT_ROOT / "server.py").stat().st_mtime
+    except OSError:
+        persist.server_mtime = 0.0
+
+
+def _dev_server_module():
+    """Return the reloadable server module (works for `python server.py` and `python -m server`)."""
+
+    import importlib.util
+
+    module_name = "server"
+    server_path = PROJECT_ROOT / "server.py"
+
+    module = sys.modules.get(module_name)
+    if module is not None and getattr(module, "__file__", None):
+        return module
+
+    if __name__ == module_name:
+        return sys.modules[module_name]
+
+    spec = importlib.util.spec_from_file_location(module_name, server_path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Cannot load dev server module from {server_path}")
+
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[module_name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _maybe_reload_dev_module() -> None:
+    if not _dev_reload_enabled():
+        return
+
+    persist = _persist_module()
+    server_path = PROJECT_ROOT / "server.py"
+    try:
+        current_mtime = server_path.stat().st_mtime
+    except OSError:
+        return
+
+    tracked_mtime = getattr(persist, "server_mtime", 0.0)
+    if current_mtime <= tracked_mtime:
+        return
+
+    saved_state = getattr(persist, "GAME_STATE", None)
+    try:
+        module = _dev_server_module()
+        importlib.reload(module)
+    except Exception as exc:  # noqa: BLE001 - surface reload failures in dev
+        print(f"[dev] Reload failed ({server_path.name}): {exc}")
+        persist.server_mtime = current_mtime
+        return
+
+    persist.GAME_STATE = saved_state
+    module.GAME_STATE = saved_state
+    if saved_state is not None:
+        saved_state.__class__ = module.GameState
+
+    if __name__ == "__main__":
+        main_module = sys.modules["__main__"]
+        for attr in (
+            "ScrabbleRequestHandler",
+            "DevReloaderHandler",
+            "GameState",
+            "GAME_STATE",
+            "_maybe_reload_dev_module",
+            "_dev_server_module",
+        ):
+            if hasattr(module, attr):
+                setattr(main_module, attr, getattr(module, attr))
+
+    persist.server_mtime = current_mtime
+    print(f"[dev] Reloaded {server_path.name} (game state preserved)")
 
 
 class DictionaryLookupError(Exception):
@@ -154,6 +319,138 @@ def is_valid_word(word: str) -> bool:
         raise DictionaryLookupError("Dictionary API unreachable") from exc
 
 
+def build_premium_layout(board_size: int) -> Dict[Tuple[int, int], List[str]]:
+    """Mirror the premium square layout generated in static/app.js."""
+    layout: Dict[Tuple[int, int], List[str]] = {}
+    center = board_size // 2
+    max_idx = board_size - 1
+
+    def add(coords: List[Tuple[int, int]], class_name: str) -> None:
+        for row, col in coords:
+            if 0 <= row < board_size and 0 <= col < board_size:
+                layout.setdefault((row, col), []).append(class_name)
+
+    add(
+        [
+            (0, 0),
+            (0, center),
+            (0, max_idx),
+            (center, 0),
+            (center, max_idx),
+            (max_idx, 0),
+            (max_idx, center),
+            (max_idx, max_idx),
+        ],
+        "tw",
+    )
+
+    dw_coords: List[Tuple[int, int]] = []
+    num_dw = min(4, center // 2)
+    for i in range(1, num_dw + 1):
+        offset = int(i * (center / (num_dw + 1)))
+        if 0 < offset < center:
+            dw_coords.extend(
+                [
+                    (offset, offset),
+                    (offset, max_idx - offset),
+                    (max_idx - offset, offset),
+                    (max_idx - offset, max_idx - offset),
+                ]
+            )
+    dw_coords.append((center, center))
+    add(dw_coords, "dw")
+
+    tl_coords: List[Tuple[int, int]] = []
+    quarter_point = board_size // 4
+    three_quarter = board_size - 1 - quarter_point
+    if board_size >= 9:
+        for offset in range(1, 3):
+            pos = int(board_size * (offset / 6))
+            if 0 < pos < board_size - 1:
+                tl_coords.extend(
+                    [
+                        (pos, center),
+                        (max_idx - pos, center),
+                        (center, pos),
+                        (center, max_idx - pos),
+                    ]
+                )
+        if 1 < quarter_point < max_idx - 1:
+            tl_coords.extend(
+                [
+                    (quarter_point, quarter_point),
+                    (quarter_point, three_quarter),
+                    (three_quarter, quarter_point),
+                    (three_quarter, three_quarter),
+                ]
+            )
+    if tl_coords:
+        add(tl_coords, "tl")
+
+    dl_coords: List[Tuple[int, int]] = []
+    dl_spacing = max(2, board_size // 5)
+    for i in range(1, board_size - 1):
+        for j in range(1, board_size - 1):
+            if (i, j) not in layout:
+                dl_coords.append((i, j))
+    dl_offset = max(1, board_size // 6)
+    if dl_offset < center:
+        for coord in (
+            (dl_offset, center),
+            (max_idx - dl_offset, center),
+            (center, dl_offset),
+            (center, max_idx - dl_offset),
+        ):
+            if coord not in layout:
+                dl_coords.append(coord)
+    if dl_coords:
+        limit = min(len(dl_coords), int(board_size * 1.5))
+        add(dl_coords[:limit], "dl")
+
+    add([(center, center)], "center")
+    return layout
+
+
+def effective_premium(tags: List[str]) -> Optional[str]:
+    if "tw" in tags:
+        return "tw"
+    if "dw" in tags or "center" in tags:
+        return "dw"
+    if "tl" in tags:
+        return "tl"
+    if "dl" in tags:
+        return "dl"
+    return None
+
+
+def score_word_positions(
+    positions: List[Tuple[int, int]],
+    board: List[List[Optional[str]]],
+    placement_map: Dict[Tuple[int, int], str],
+    premium_layout: Dict[Tuple[int, int], List[str]],
+) -> int:
+    """Score one word using letter/word multipliers on newly placed tiles only."""
+    word_sum = 0
+    word_multiplier = 1
+    for row, col in positions:
+        letter = board[row][col]
+        if not letter:
+            continue
+        letter_value = LETTER_VALUES.get(letter, 0)
+        if (row, col) in placement_map:
+            premium = effective_premium(premium_layout.get((row, col), []))
+            if premium == "dl":
+                letter_value *= 2
+            elif premium == "tl":
+                letter_value *= 3
+            if premium == "dw":
+                word_multiplier *= 2
+            elif premium == "tw":
+                word_multiplier *= 3
+        word_sum += letter_value
+    return word_sum * word_multiplier
+
+
 def create_tile_bag() -> List[str]:
     bag: List[str] = []
     for letter, count in TILE_DISTRIBUTION.items():
@@ -213,19 +510,35 @@ class GameState:
         self.clear_save_file()
         self.save_to_file()
 
-    def add_player(self, name: str) -> Dict[str, object]:
+    def _player_join_response(self, pdata: Dict[str, object], *, rejoined: bool) -> Dict[str, object]:
+        return {
+            "playerId": pdata["id"],
+            "rack": list(pdata["rack"]),
+            "name": pdata["name"],
+            "score": pdata["score"],
+            "rejoined": rejoined,
+            "ok": True,
+        }
+
+    def add_player(self, name: str, player_id: Optional[str] = None) -> Dict[str, object]:
         name = name.strip() or "Player"
+        normalized_name = name[:32]
+
         with self.lock:
             game_active = self._is_game_active()
+
+            if player_id and player_id in self.players:
+                return self._player_join_response(self.players[player_id], rejoined=True)
+
+            for pdata in self.players.values():
+                if pdata["name"].lower() == normalized_name.lower():
+                    return self._player_join_response(pdata, rejoined=True)
+
             if game_active and self.players:
-                raise PermissionError("Game already in progress")
-            
-            # Check if a player with the same name already exists (case-insensitive)
-            normalized_name = name[:32]
-            for player in self.players.values():
-                if player["name"].lower() == normalized_name.lower():
-                    raise ValueError(f"A player with the name '{normalized_name}' has already joined")
-            
+                raise PermissionError(
+                    "Game in progress. Rejoin using your saved session or tap your name below."
+                )
+
             player_id = uuid.uuid4().hex
             rack = self._draw_tiles(7)
             self.players[player_id] = {
@@ -240,14 +553,9 @@ class GameState:
             self.turn_order.append(player_id)
             if len(self.turn_order) == 1:
                 self.current_turn_index = 0
-            
-            result = {
-                "playerId": player_id,
-                "rack": list(rack),
-                "name": self.players[player_id]["name"],
-                "score": 0,
-            }
-        
+
+            result = self._player_join_response(self.players[player_id], rejoined=False)
+
         self.save_to_file()
         return result
 
@@ -287,6 +595,8 @@ class GameState:
                 if current_player_id not in self.players:
                     current_player_id = None
 
+            rejoin_open = game_active and bool(self.players)
+
             response: Dict[str, object] = {
                 "board": board_repr,
                 "boardSize": self.board_size,
@@ -296,7 +606,8 @@ class GameState:
                 "currentPlayerId": current_player_id,
                 "currentPlayerName": self.players.get(current_player_id, {}).get("name"),
                 "gameActive": game_active,
-                "joinOpen": not game_active,
+                "joinOpen": not game_active or not self.players,
+                "rejoinOpen": rejoin_open,
                 "lobbyPlayers": lobby_players,
             }
             
@@ -446,8 +757,11 @@ class GameState:
                 readable = ", ".join(sorted(set(invalid_words)))
                 return {"ok": False, "error": f"Invalid word: {readable}"}
             if score == 0:
-                # Fallback: award at least the placed tile values
-                score = sum(LETTER_VALUES[letter] for letter in placement_map.values())
+                premium_layout = build_premium_layout(self.board_size)
+                score = sum(
+                    score_word_positions([(row, col)], temp_board, placement_map, premium_layout)
+                    for row, col in placement_map
+                )
 
             for (row, col), letter in placement_map.items():
                 self.board[row][col] = letter
@@ -536,10 +850,11 @@ class GameState:
     def _evaluate_words(
         self, board: List[List[Optional[str]]], placement_map: Dict[Tuple[int, int], str]
     ) -> Tuple[List[Dict[str, object]], int]:
-        """Evaluate words formed by placements, adding up letter values."""
+        """Evaluate words formed by placements, applying premium square multipliers."""
         seen: set[Tuple[Tuple[int, int], ...]] = set()
         words: List[Dict[str, object]] = []
         total_points = 0
+        premium_layout = build_premium_layout(self.board_size)
 
         for row, col in placement_map:
             for delta in ((0, 1), (1, 0)):
@@ -555,12 +870,12 @@ class GameState:
                     continue
                 if len(letters) == 1 and len(placement_map) > 1:
                     continue
-                
+
                 word = "".join(letters)
-                
-                # Simple scoring: just add up letter values
-                word_score = sum(LETTER_VALUES[letter] for letter in letters if letter)
-                
+                word_score = score_word_positions(
+                    positions, board, placement_map, premium_layout
+                )
+
                 words.append(
                     {
                         "word": word,
@@ -571,7 +886,7 @@ class GameState:
                     }
                 )
                 total_points += word_score
-        
+
         return words, total_points
 
     def _find_invalid_words(self, words: List[Dict[str, object]]) -> List[str]:
@@ -714,61 +1029,198 @@ class GameState:
         self.current_turn_index %= len(self.turn_order)
         self.current_turn_index = (self.current_turn_index + 1) % len(self.turn_order)
 
+    def _snapshot_state_unlocked(self) -> Dict[str, object]:
+        return {
+            "board_size": self.board_size,
+            "board": [[cell for cell in row] for row in self.board],
+            "players": {
+                pid: {
+                    **pdata,
+                    "rack": list(pdata.get("rack", [])),
+                }
+                for pid, pdata in self.players.items()
+            },
+            "tile_bag": list(self.tile_bag),
+            "move_history": list(self.move_history),
+            "turn_order": list(self.turn_order),
+            "current_turn_index": self.current_turn_index,
+            "last_move": self.last_move,
+            "last_word_positions": list(self.last_word_positions),
+            "saved_at": time.time(),
+        }
+
+    def export_state_dict(self) -> Dict[str, object]:
+        with self.lock:
+            return self._snapshot_state_unlocked()
+
+    def _normalize_loaded_state(self) -> None:
+        """Repair turn order after loading saved or parked games."""
+
+        current_player_id = None
+        if self.turn_order and 0 <= self.current_turn_index < len(self.turn_order):
+            current_player_id = self.turn_order[self.current_turn_index]
+
+        self.turn_order = [pid for pid in self.turn_order if pid in self.players]
+        if not self.turn_order and self.players:
+            self.turn_order = list(self.players.keys())
+
+        if not self.turn_order:
+            self.current_turn_index = 0
+        elif current_player_id and current_player_id in self.turn_order:
+            self.current_turn_index = self.turn_order.index(current_player_id)
+        else:
+            self.current_turn_index %= len(self.turn_order)
+
+    def apply_state_dict(self, state_data: Dict[str, object]) -> None:
+        with self.lock:
+            self.board_size = int(state_data.get("board_size", DEFAULT_BOARD_SIZE))
+            self.board = state_data.get(
+                "board",
+                [[None for _ in range(self.board_size)] for _ in range(self.board_size)],
+            )
+            self.players = state_data.get("players", {})
+            self.tile_bag = state_data.get("tile_bag", create_tile_bag())
+            self.move_history = state_data.get("move_history", [])
+            self.turn_order = state_data.get("turn_order", [])
+            self.current_turn_index = int(state_data.get("current_turn_index", 0))
+            self.last_move = state_data.get("last_move")
+            self.last_word_positions = state_data.get("last_word_positions", [])
+            self._normalize_loaded_state()
+
+    def _has_archivable_content(self) -> bool:
+        return bool(self.players or self.move_history or self._is_game_active())
+
     def save_to_file(self) -> None:
         """Save the current game state to a file."""
         if not self.auto_save:
             return
-        
-        with self.lock:
-            state_data = {
-                "board_size": self.board_size,
-                "board": self.board,
-                "players": self.players,
-                "tile_bag": self.tile_bag,
-                "move_history": self.move_history,
-                "turn_order": self.turn_order,
-                "current_turn_index": self.current_turn_index,
-                "last_move": self.last_move,
-                "last_word_positions": self.last_word_positions,
-                "saved_at": time.time(),
-            }
-            try:
-                with open(SAVE_FILE, "w", encoding="utf-8") as f:
-                    json.dump(state_data, f, indent=2)
-            except Exception as exc:
-                print(f"Warning: Failed to save game state: {exc}")
+
+        state_data = self.export_state_dict()
+        try:
+            with open(SAVE_FILE, "w", encoding="utf-8") as f:
+                json.dump(state_data, f, indent=2)
+        except Exception as exc:
+            print(f"Warning: Failed to save game state: {exc}")
 
     def load_from_file(self) -> bool:
         """Load game state from a file. Returns True if successful."""
         if not SAVE_FILE.exists():
             return False
-        
+
         try:
             with open(SAVE_FILE, "r", encoding="utf-8") as f:
                 state_data = json.load(f)
-            
-            with self.lock:
-                self.board_size = state_data.get("board_size", DEFAULT_BOARD_SIZE)
-                self.board = state_data.get("board", [[None for _ in range(self.board_size)] for _ in range(self.board_size)])
-                self.players = state_data.get("players", {})
-                self.tile_bag = state_data.get("tile_bag", create_tile_bag())
-                self.move_history = state_data.get("move_history", [])
-                self.turn_order = state_data.get("turn_order", [])
-                self.current_turn_index = state_data.get("current_turn_index", 0)
-                self.last_move = state_data.get("last_move")
-                self.last_word_positions = state_data.get("last_word_positions", [])
-                
-                saved_at = state_data.get("saved_at")
-                if saved_at:
-                    saved_time = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(saved_at))
-                    print(f"Loaded saved game from {saved_time}")
-                else:
-                    print("Loaded saved game")
-                
+
+            self.apply_state_dict(state_data)
+
+            saved_at = state_data.get("saved_at")
+            if saved_at:
+                saved_time = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(saved_at))
+                print(f"Loaded saved game from {saved_time}")
+            else:
+                print("Loaded saved game")
+
             return True
         except Exception as exc:
             print(f"Warning: Failed to load game state: {exc}")
             return False
+
+    def park_to_archive(self, label: Optional[str] = None) -> Dict[str, object]:
+        """Save the current game to archives without clearing the active slot."""
+
+        with self.lock:
+            if not self._has_archivable_content():
+                raise ValueError("Nothing to save yet. Play a game or add players first.")
+            snapshot = self._snapshot_state_unlocked()
+
+        snapshot["archived_at"] = time.time()
+        snapshot["label"] = (label or "").strip() or _archive_label_from_state(snapshot)
+
+        archive_id = f"{int(snapshot['archived_at'])}_{uuid.uuid4().hex[:8]}"
+        ARCHIVES_DIR.mkdir(parents=True, exist_ok=True)
+        archive_path = ARCHIVES_DIR / f"{archive_id}.json"
+        with open(archive_path, "w", encoding="utf-8") as f:
+            json.dump(snapshot, f, indent=2)
+
+        print(f"Parked game as {archive_id}")
+        return {
+            "ok": True,
+            "archiveId": archive_id,
+            "label": snapshot["label"],
+            "summary": _archive_summary(snapshot, archive_id),
+        }
+
+    def archive_and_reset(
+        self, label: Optional[str] = None, board_size: Optional[int] = None
+    ) -> Dict[str, object]:
+        result = self.park_to_archive(label=label)
+        self.reset(board_size)
+        return result
+
+    def restore_archive(
+        self, archive_id: str, *, park_current: bool = True
+    ) -> Dict[str, object]:
+        """Resume a parked game as the active game."""
+
+        archive_id = _validate_archive_id(archive_id)
+        archive_path = ARCHIVES_DIR / f"{archive_id}.json"
+        if not archive_path.is_file():
+            raise FileNotFoundError("Saved game not found")
+
+        parked_current: Optional[Dict[str, object]] = None
+        if park_current and self._has_archivable_content():
+            parked_current = self.park_to_archive()
+
+        with open(archive_path, "r", encoding="utf-8") as f:
+            state_data = json.load(f)
+
+        self.apply_state_dict(state_data)
+        self.save_to_file()
+        summary = _archive_summary(state_data, archive_id)
+        print(f"Resumed parked game {archive_id}")
+        return {
+            "ok": True,
+            "archiveId": archive_id,
+            "label": summary["label"],
+            "summary": summary,
+            "parkedCurrent": parked_current,
+            "boardSize": self.board_size,
+            "gameActive": self._is_game_active(),
+        }
+
+    @staticmethod
+    def list_archives() -> List[Dict[str, object]]:
+        if not ARCHIVES_DIR.exists():
+            return []
+
+        archives: List[Dict[str, object]] = []
+        for path in ARCHIVES_DIR.glob("*.json"):
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    state_data = json.load(f)
+                archives.append(_archive_summary(state_data, path.stem))
+            except (OSError, json.JSONDecodeError) as exc:
+                print(f"Warning: Skipping archive {path.name}: {exc}")
+
+        archives.sort(key=lambda entry: float(entry.get("archivedAt") or 0), reverse=True)
+        return archives
+
+    @staticmethod
+    def load_archive(archive_id: str) -> Dict[str, object]:
+        archive_id = _validate_archive_id(archive_id)
+        archive_path = ARCHIVES_DIR / f"{archive_id}.json"
+        if not archive_path.is_file():
+            raise FileNotFoundError("Archive not found")
+
+        with open(archive_path, "r", encoding="utf-8") as f:
+            state_data = json.load(f)
+
+        summary = _archive_summary(state_data, archive_id)
+        return {
+            "ok": True,
+            "archive": state_data,
+            "summary": summary,
+        }
 
     def clear_save_file(self) -> None:
         """Delete the save file."""
@@ -832,8 +1284,11 @@ class GameState:
             words, score = self._evaluate_words(temp_board, placement_map)
             
             if score == 0 and placement_map:
-                # Fallback: award at least the placed tile values
-                score = sum(LETTER_VALUES[letter] for letter in placement_map.values())
+                premium_layout = build_premium_layout(self.board_size)
+                score = sum(
+                    score_word_positions([(row, col)], temp_board, placement_map, premium_layout)
+                    for row, col in placement_map
+                )
 
             # Find the position for the score badge (last tile in the word)
             badge_position = None
@@ -860,12 +1315,8 @@ class GameState:
             }
 
 
-GAME_STATE = GameState()
-# Load saved game state if it exists
-if GAME_STATE.load_from_file():
-    print("Resuming saved game")
-else:
-    print("Starting new game")
+GAME_STATE = _init_game_state()
+_sync_tracked_mtime()
 
 
 class ThreadingHTTPServer(socketserver.ThreadingMixIn, HTTPServer):
@@ -899,6 +1350,23 @@ class ScrabbleRequestHandler(BaseHTTPRequestHandler):
             self._send_json({"status": "ok"})
             return
 
+        if parsed.path == "/archives":
+            self._send_json({"ok": True, "archives": GameState.list_archives()})
+            return
+
+        if parsed.path.startswith("/archive/"):
+            archive_id = parsed.path[len("/archive/") :].strip("/")
+            try:
+                result = GameState.load_archive(archive_id)
+            except ValueError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+                return
+            except FileNotFoundError:
+                self._send_json({"ok": False, "error": "Saved game not found"}, status=HTTPStatus.NOT_FOUND)
+                return
+            self._send_json(result)
+            return
+
         self.send_error(HTTPStatus.NOT_FOUND, "Not Found")
 
     def do_POST(self) -> None:  # noqa: N802
@@ -909,8 +1377,10 @@ class ScrabbleRequestHandler(BaseHTTPRequestHandler):
             if payload is None:
                 return
             name = str(payload.get("name", "Player"))
+            requested_player_id = payload.get("playerId")
+            player_id_arg = str(requested_player_id) if requested_player_id else None
             try:
-                result = GAME_STATE.add_player(name)
+                result = GAME_STATE.add_player(name, player_id=player_id_arg)
             except PermissionError as exc:
                 self._send_json(
                     {"ok": False, "error": str(exc)},
@@ -982,6 +1452,55 @@ class ScrabbleRequestHandler(BaseHTTPRequestHandler):
             GAME_STATE.clear_save_file()
             GAME_STATE.reset()
             self._send_json({"ok": True, "message": "Save file cleared and game reset"})
+            return
+
+        if parsed.path == "/archive":
+            payload = self._read_json_body() if self.headers.get("Content-Length") else {}
+            label = None
+            board_size = None
+            if payload:
+                if payload.get("label"):
+                    label = str(payload.get("label"))
+                if payload.get("boardSize") is not None:
+                    board_size = payload.get("boardSize")
+                    if not isinstance(board_size, int):
+                        self._send_json(
+                            {"ok": False, "error": "boardSize must be an integer"},
+                            status=HTTPStatus.BAD_REQUEST,
+                        )
+                        return
+            try:
+                result = GAME_STATE.archive_and_reset(label=label, board_size=board_size)
+            except ValueError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+                return
+            self._send_json(result)
+            return
+
+        if parsed.path == "/restore":
+            payload = self._read_json_body()
+            if payload is None:
+                return
+            archive_id = payload.get("archiveId")
+            if not archive_id:
+                self._send_json(
+                    {"ok": False, "error": "archiveId is required"},
+                    status=HTTPStatus.BAD_REQUEST,
+                )
+                return
+            park_current = bool(payload.get("parkCurrent", True))
+            try:
+                result = GAME_STATE.restore_archive(
+                    str(archive_id),
+                    park_current=park_current,
+                )
+            except ValueError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+                return
+            except FileNotFoundError:
+                self._send_json({"ok": False, "error": "Saved game not found"}, status=HTTPStatus.NOT_FOUND)
+                return
+            self._send_json(result)
             return
 
         if parsed.path == "/pass":
@@ -1064,11 +1583,34 @@ class ScrabbleRequestHandler(BaseHTTPRequestHandler):
             super().log_message(format, *args)
 
 
+class DevReloaderHandler(ScrabbleRequestHandler):
+    """Reloads server.py before each request so code edits apply without a restart."""
+
+    server_version = "ScrabbleServer/1.0-dev"
+
+    def _apply_dev_reload(self) -> None:
+        module = _dev_server_module()
+        module._maybe_reload_dev_module()
+        type(self).__bases__ = (module.ScrabbleRequestHandler,)
+
+    def do_GET(self) -> None:  # noqa: N802
+        self._apply_dev_reload()
+        super().do_GET()
+
+    def do_POST(self) -> None:  # noqa: N802
+        self._apply_dev_reload()
+        super().do_POST()
+
+
 def run_server(port: int = 8000) -> None:
     server_address = ("", port)
-    httpd = ThreadingHTTPServer(server_address, ScrabbleRequestHandler)
+    handler = DevReloaderHandler if _dev_reload_enabled() else ScrabbleRequestHandler
+    httpd = ThreadingHTTPServer(server_address, handler)
     addresses = discover_host_ips()
     print("Scrabble server running:")
+    if handler is DevReloaderHandler:
+        print("  Dev reload: ON (edit server.py; refresh browser for static files)")
+        print("  Dev reload: set SCRABBLE_DEV=0 to disable")
     print(f"  Local:   http://localhost:{port}")
     for ip in addresses:
         if ip.startswith("127."):
