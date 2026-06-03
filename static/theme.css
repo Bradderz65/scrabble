@@ -206,23 +206,7 @@ body {
     0 2px 6px rgba(37, 99, 235, 0.25);
 }
 
-/* ---------- Rack ---------- */
-.rack-wrapper {
-  background: rgba(255, 255, 255, 0.96);
-  border: 1px solid var(--t-border);
-  box-shadow: var(--t-shadow-2);
-}
-
-.rack {
-  background:
-    repeating-linear-gradient(
-      90deg,
-      rgba(120, 90, 40, 0.06) 0 8px,
-      transparent 8px 16px
-    ),
-    linear-gradient(180deg, #f8efd9 0%, #efe2b9 100%);
-  border-color: rgba(120, 90, 40, 0.25);
-}
+/* ---------- Rack (chrome.css sets tray background) ---------- */
 
 /* ---------- Buttons (visual only) ---------- */
 .rack-actions .action-btn.primary-btn,

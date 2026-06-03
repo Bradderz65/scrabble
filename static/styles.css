@@ -107,6 +107,7 @@ input, textarea, .panel {
   gap: 2rem;
   max-width: 1600px;
   margin: 0 auto;
+  min-height: 0;
 }
 
 .board-section {
@@ -115,6 +116,33 @@ input, textarea, .panel {
   justify-content: center;
   align-items: center;
   min-height: 0;
+  min-width: 0;
+}
+
+.play-stage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1.25rem;
+  width: 100%;
+  max-width: 100%;
+  min-height: 0;
+}
+
+.board-column {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-width: 0;
+}
+
+.play-dock {
+  width: 100%;
+  max-width: min(42rem, 100%);
+  flex-shrink: 0;
 }
 
 .board-area {
@@ -125,6 +153,8 @@ input, textarea, .panel {
   gap: 1.5rem;
   width: 100%;
   max-width: 100%;
+  position: relative;
+  overflow: visible;
 }
 
 .board {
@@ -143,12 +173,15 @@ input, textarea, .panel {
   background: rgba(255, 255, 255, 0.72);
   border-radius: 0.35rem;
   display: flex;
-  align-items: center;
-  justify-content: center;
+  align-items: stretch;
+  justify-content: stretch;
   font-weight: 600;
   color: #234;
   position: relative;
   overflow: visible;
+  padding: 0;
+  box-sizing: border-box;
+  container-type: size;
 }
 
 .cell.highlight {
@@ -271,9 +304,9 @@ input, textarea, .panel {
   gap: 0.8rem;
   min-height: 3.4rem;
   padding: 0.7rem;
-  background: rgba(244, 236, 220, 0.85);
+  background: #e8e0d0;
   border-radius: 0.6rem;
-  border: 2px dashed rgba(50, 50, 50, 0.15);
+  border: 1px solid rgba(26, 47, 36, 0.12);
   width: 100%;
   overflow-x: auto;
   overflow-y: hidden;
@@ -326,7 +359,6 @@ input, textarea, .panel {
 
 .rack-actions .action-btn.primary-btn:hover {
   background: linear-gradient(135deg, #45a049 0%, #3d8b40 100%);
-  transform: translateY(-1px);
   box-shadow: 0 4px 12px rgba(76, 175, 80, 0.4);
 }
 
@@ -349,7 +381,6 @@ input, textarea, .panel {
 
 .rack-actions .action-btn.shuffle-btn:hover {
   background: rgba(93, 108, 142, 0.25);
-  transform: translateY(-1px);
 }
 
 .rack.disabled {
@@ -359,14 +390,6 @@ input, textarea, .panel {
 
 .rack.shuffling .tile {
   animation: shuffle-bounce 0.3s ease-in-out;
-}
-
-.rack-actions {
-  display: flex;
-  gap: 0.8rem;
-  flex-wrap: wrap;
-  justify-content: center;
-  width: 100%;
 }
 
 .primary-actions {
@@ -756,8 +779,9 @@ button.danger:hover {
     font-size: 1.5rem;
   }
   
-  .primary-btn,
-  .secondary-btn {
+  .overlay-card .primary-btn,
+  .overlay-card .secondary-btn,
+  #join-form .primary-btn {
     padding: 0.85rem 1.2rem;
     font-size: 1rem;
     min-height: 48px;
@@ -765,32 +789,6 @@ button.danger:hover {
   
   .btn-icon {
     font-size: 1.2rem;
-  }
-  
-  .shuffle-btn {
-    width: 2.8rem;
-    height: 2.8rem;
-    font-size: 1.4rem;
-  }
-
-  .pass-btn {
-    width: 2.8rem;
-    height: 2.8rem;
-    font-size: 1.4rem;
-  }
-  
-  .primary-actions {
-    width: 100%;
-  }
-  
-  .primary-btn {
-    flex: 1 1 auto;
-    min-width: 120px;
-  }
-  
-  .secondary-btn {
-    flex: 0 1 auto;
-    min-width: 90px;
   }
 }
 
@@ -864,13 +862,22 @@ button.danger:hover {
   border-color: #438ee8;
 }
 
-.tile.on-board {
-  width: 100%;
-  height: 100%;
-  border-radius: 0.35rem;
-  font-size: 1.1rem;
-  position: relative;
+.cell > .tile.on-board {
+  position: absolute;
+  inset: 0;
+  width: auto;
+  height: auto;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  box-sizing: border-box;
+  border-radius: inherit;
+  font-size: clamp(0.65rem, 58cqmin, 1.15rem);
   z-index: 1;
+}
+
+.tile.on-board {
+  cursor: grab;
 }
 
 .rack .tile {
@@ -1480,6 +1487,14 @@ body.fullscreen-mode .board-section {
   overflow: hidden;
 }
 
+body.fullscreen-mode .play-stage {
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  max-height: 100%;
+  overflow: hidden;
+}
+
 body.fullscreen-mode .board-area {
   flex: 1 1 auto;
   min-height: 0;
@@ -1495,6 +1510,39 @@ body.fullscreen-mode .board-area {
   padding: 0.2rem 0.4rem;
   padding-bottom: max(0.5rem, env(safe-area-inset-bottom, 0px));
   box-sizing: border-box;
+}
+
+@media (min-width: 1025px) {
+  body.fullscreen-mode .play-stage {
+    display: flex;
+    flex-direction: row;
+    align-items: flex-start;
+    width: 100%;
+    margin: 0;
+    gap: clamp(0.75rem, 1.5vw, 1.25rem);
+  }
+
+  body.fullscreen-mode .board-column {
+    flex: 1 1 0;
+    min-width: 0;
+    display: flex;
+    justify-content: center;
+    align-items: flex-start;
+  }
+
+  body.fullscreen-mode .play-dock {
+    flex: 0 0 var(--play-dock-width, 22rem);
+    width: var(--play-dock-width, 22rem);
+    min-width: var(--play-dock-width, 22rem);
+    max-width: var(--play-dock-width, 22rem);
+    box-sizing: border-box;
+  }
+
+  body.fullscreen-mode .board-area {
+    flex: 0 1 auto;
+    height: auto;
+    width: auto;
+  }
 }
 
 body.fullscreen-mode .board {
@@ -1520,6 +1568,13 @@ body.fullscreen-mode .rack-wrapper {
   box-sizing: border-box;
 }
 
+@media (min-width: 1025px) {
+  body.fullscreen-mode .play-dock .rack-wrapper {
+    max-width: 100%;
+    margin-top: 0;
+  }
+}
+
 body.fullscreen-mode .rack-actions,
 body.fullscreen-mode .rack-actions-secondary {
   width: 100%;
@@ -1533,15 +1588,148 @@ body.fullscreen-mode .fullscreen-btn {
   right: max(0.75rem, env(safe-area-inset-right));
 }
 
-/* Desktop optimizations */
-@media (min-width: 1200px) {
+/* Desktop: board centered, rack + actions in side dock (no vertical scroll for controls) */
+@media (min-width: 1025px) {
+  .app-shell {
+    height: 100vh;
+    height: 100dvh;
+    overflow: hidden;
+  }
+
   .main-layout {
-    padding: 2rem 3rem;
-    gap: 3rem;
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: hidden;
+    align-items: stretch;
+    max-width: none;
+    width: 100%;
+    padding: 1rem 1.35rem 1.25rem;
+    gap: 1.25rem;
+  }
+
+  .board-section {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: visible;
+    align-items: stretch;
+    justify-content: flex-start;
+  }
+
+  .play-stage {
+    display: flex;
+    flex-direction: row;
+    align-items: flex-start;
+    align-self: stretch;
+    width: 100%;
+    max-width: 100%;
+    max-height: 100%;
+    margin: 0;
+    gap: clamp(0.75rem, 1.5vw, 1.25rem);
+  }
+
+  .board-column {
+    flex: 1 1 0;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: flex-start;
+  }
+
+  .board-area {
+    gap: 0.5rem;
+  }
+
+  .play-dock {
+    flex: 0 0 var(--play-dock-width, min(22rem, 34vw));
+    width: var(--play-dock-width, min(22rem, 34vw));
+    min-width: var(--play-dock-width, min(22rem, 34vw));
+    max-width: var(--play-dock-width, min(22rem, 34vw));
+    align-self: flex-start;
+    box-sizing: border-box;
+  }
+
+  .play-dock .rack-wrapper {
+    width: 100%;
+    max-width: none;
+    padding: 0.9rem 1rem 1rem;
+    margin: 0;
+  }
+
+  .play-dock .rack {
+    flex-wrap: nowrap;
+    justify-content: center;
+    gap: 0.5rem;
+    padding: 0.55rem 0.65rem;
+    min-height: 3.4rem;
+    overflow-x: auto;
+    overflow-y: hidden;
+  }
+
+  .play-dock .rack .tile {
+    width: 2.4rem;
+    height: 2.4rem;
+    min-width: 2.4rem;
+    min-height: 2.4rem;
+    font-size: 1.15rem;
+  }
+
+  .play-dock .rack-actions,
+  .play-dock .rack-actions-secondary {
+    flex-direction: row;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 0.5rem;
+    margin-top: 0;
+  }
+
+  .play-dock .rack-actions .action-btn,
+  .play-dock .rack-actions-secondary .action-btn {
+    flex: 1 1 calc(33.333% - 0.35rem);
+    min-width: 6.25rem;
+    width: auto;
+    height: 2.65rem;
+    font-size: 0.88rem;
+  }
+
+  .play-dock .rack-actions .action-btn.primary-btn {
+    flex: 1 1 100%;
+    order: -1;
+  }
+
+  .play-dock .rack-actions-secondary .action-btn {
+    flex: 1 1 100%;
+  }
+
+  .play-dock .rack-actions-secondary {
+    padding-top: 0;
   }
 
   .sidebar {
-    width: 26rem;
+    flex: 0 0 auto;
+    width: min(22rem, 24vw);
+    max-height: 100%;
+    overflow-y: auto;
+  }
+}
+
+/* Large desktop — slightly roomier dock tiles */
+@media (min-width: 1200px) {
+  .main-layout {
+    padding: 1.15rem 1.75rem 1.35rem;
+    gap: 1.5rem;
+  }
+
+  .sidebar {
+    width: min(24rem, 22vw);
+  }
+
+  .play-dock .rack .tile {
+    width: 2.5rem;
+    height: 2.5rem;
+    min-width: 2.5rem;
+    min-height: 2.5rem;
+    font-size: 1.25rem;
   }
 
   .board {
@@ -1551,63 +1739,33 @@ body.fullscreen-mode .fullscreen-btn {
     padding: 0.6rem;
   }
 
-  .rack-wrapper {
-    width: min(48rem, 100%);
-    padding: 1.5rem 2rem;
-  }
-
   .panel {
     padding: 1.5rem;
-  }
-
-  .rack .tile {
-    width: 3.4rem;
-    height: 3.4rem;
-    min-width: 3.4rem;
-    min-height: 3.4rem;
-    font-size: 1.6rem;
-  }
-
-  .tile {
-    width: 2.6rem;
-    height: 2.6rem;
-    font-size: 1.3rem;
-  }
-
-  .rack {
-    gap: 1rem;
-    padding: 0.8rem;
-    min-height: 4rem;
-    justify-content: center;
   }
 }
 
 /* Ultra-wide screen optimizations */
 @media (min-width: 1600px) {
   .main-layout {
-    max-width: 2000px;
-    padding: 2.5rem 4rem;
+    padding: 1.25rem 2.25rem 1.5rem;
+    gap: 2rem;
   }
 
   .sidebar {
-    width: 30rem;
+    width: min(28rem, 20vw);
+  }
+
+  .play-dock .rack .tile {
+    width: 2.6rem;
+    height: 2.6rem;
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+    font-size: 1.35rem;
   }
 
   .board {
     grid-template-columns: repeat(15, 3.6rem);
     grid-template-rows: repeat(15, 3.6rem);
-  }
-
-  .rack-wrapper {
-    width: min(54rem, 100%);
-  }
-
-  .rack .tile {
-    width: 3.8rem;
-    height: 3.8rem;
-    min-width: 3.8rem;
-    min-height: 3.8rem;
-    font-size: 1.8rem;
   }
 
   .tile {
@@ -1845,16 +2003,21 @@ body.fullscreen-mode .fullscreen-btn {
     border-radius: 0.25rem;
   }
 
-  .tile {
-    width: 1.55rem;
-    height: 1.55rem;
-    font-size: 0.95rem;
+  .cell > .tile.on-board {
+    font-size: clamp(0.55rem, 62cqmin, 1rem);
   }
 
-  .tile .tile-point-value {
-    bottom: 15%;
-    right: 15%;
-    font-size: clamp(0.4rem, 2.5vw, 0.85rem);
+  .cell > .tile.on-board .tile-point-value {
+    bottom: 8%;
+    right: 8%;
+    font-size: clamp(0.38rem, 28cqmin, 0.7rem);
+  }
+
+  .score-badge,
+  .score-badge-preview {
+    font-size: 0.62rem;
+    padding: 0.2rem 0.34rem;
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.26);
   }
 
   .rack .tile .tile-point-value {
@@ -1883,59 +2046,72 @@ body.fullscreen-mode .fullscreen-btn {
   }
   
   .rack-actions {
-    flex-wrap: wrap;
-    gap: 0.5rem;
+    display: flex;
+    flex-direction: row;
+    flex-wrap: nowrap;
+    align-items: stretch;
+    justify-content: center;
+    gap: 0.45rem;
     width: 100%;
     max-width: 100%;
     box-sizing: border-box;
   }
-  
-  .rack-actions {
-    gap: 0.6rem;
-    width: 100%;
-  }
 
   .rack-actions-secondary {
-    gap: 0.6rem;
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: stretch;
+    gap: 0.45rem;
     width: 100%;
     margin-top: 0.4rem;
   }
 
-  .rack-actions .action-btn {
-    height: 3rem;
-    font-size: 0.9rem;
-    padding: 0.6rem 0.5rem;
-    flex: 1;
-    box-sizing: border-box;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 0.4rem;
-  }
-
+  .rack-actions .action-btn,
   .rack-actions-secondary .action-btn {
+    flex: 1 1 0;
+    min-width: 0;
+    width: auto;
     height: 3rem;
-    font-size: 0.9rem;
-    padding: 0.6rem 0.5rem;
-    flex: 1;
+    min-height: 3rem;
+    font-size: 0.82rem;
+    padding: 0 0.3rem;
     box-sizing: border-box;
-    min-width: 120px;
     display: flex;
+    flex-direction: row;
     align-items: center;
     justify-content: center;
-    gap: 0.4rem;
+    gap: 0.25rem;
+    transform: none;
+    margin: 0;
   }
 
-  .action-btn .btn-text {
-    font-size: 0.85rem;
+  .rack-actions .action-btn.primary-btn {
+    order: unset;
+    flex: 1 1 0;
+    align-self: stretch;
+  }
+
+  .rack-actions .btn-text {
+    font-size: 0.72rem;
+    line-height: 1.1;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+    max-width: 100%;
   }
 
-  .action-btn .btn-icon {
-    font-size: 1.2rem;
+  .rack-actions .btn-icon {
+    font-size: 1rem;
     flex-shrink: 0;
+    line-height: 1;
+  }
+
+  .rack-actions-secondary .action-btn {
+    min-width: 0;
+  }
+
+  .rack-actions-secondary .btn-text {
+    font-size: 0.82rem;
   }
 
   .pass-btn .btn-icon {

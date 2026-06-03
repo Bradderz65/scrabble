@@ -110,39 +110,64 @@
 
     <main class="main-layout">
       <section class="board-section">
-        <div class="board-area">
-          <div id="board" class="board"></div>
-          <div class="rack-wrapper">
-            <div id="rack" class="rack" draggable="false"></div>
-            <div class="rack-actions">
-              <button id="shuffle-rack" type="button" class="action-btn shuffle-btn" title="Shuffle tiles">
-                <span class="btn-icon">🔀</span>
-                <span class="btn-text">Shuffle</span>
-              </button>
-              <button id="submit-move" type="button" class="action-btn primary-btn">
-                <span class="btn-icon">✓</span>
-                <span class="btn-text">Submit Move</span>
-              </button>
-              <button id="clear-move" type="button" class="action-btn secondary-btn">
-                <span class="btn-icon">✕</span>
-                <span class="btn-text">Clear</span>
-              </button>
-            </div>
-            <div class="rack-actions-secondary">
-              <button id="pass-turn" type="button" class="action-btn pass-btn">
-                <span class="btn-icon">⏭️</span>
-                <span class="btn-text">Pass Turn</span>
+        <div class="play-stage">
+          <div class="board-column">
+            <div class="board-area">
+              <div id="board" class="board"></div>
+              <div id="invalid-word-toast" class="invalid-word-toast hidden" role="alert" aria-live="assertive">
+                <div class="invalid-word-toast-card">
+                  <div class="invalid-word-toast-bubble">
+                    <div class="invalid-word-toast-inner">
+                      <span class="invalid-word-toast-icon" aria-hidden="true">
+                        <svg viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg">
+                          <path d="M10 2.5a7.5 7.5 0 1 0 0 15 7.5 7.5 0 0 0 0-15Z" stroke="currentColor" stroke-width="1.5"/>
+                          <path d="M10 6.25v4.5M10 13.75h.008" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/>
+                        </svg>
+                      </span>
+                      <div class="invalid-word-toast-copy">
+                        <span class="invalid-word-toast-label">Not in dictionary</span>
+                        <span class="invalid-word-toast-words" id="invalid-word-toast-words"></span>
+                      </div>
+                    </div>
+                    <span class="invalid-word-toast-tail" aria-hidden="true"></span>
+                  </div>
+                </div>
+              </div>
+              <button id="fullscreen-toggle" type="button" class="fullscreen-btn" aria-label="Toggle fullscreen">
+                <svg class="fullscreen-icon expand" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/>
+                </svg>
+                <svg class="fullscreen-icon collapse" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M8 3v3a2 2 0 0 1-2 2H3m18 0h-3a2 2 0 0 1-2-2V3m0 18v-3a2 2 0 0 1 2-2h3M3 16h3a2 2 0 0 1 2 2v3"/>
+                </svg>
               </button>
             </div>
           </div>
-          <button id="fullscreen-toggle" type="button" class="fullscreen-btn" aria-label="Toggle fullscreen">
-            <svg class="fullscreen-icon expand" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/>
-            </svg>
-            <svg class="fullscreen-icon collapse" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <path d="M8 3v3a2 2 0 0 1-2 2H3m18 0h-3a2 2 0 0 1-2-2V3m0 18v-3a2 2 0 0 1 2-2h3M3 16h3a2 2 0 0 1 2 2v3"/>
-            </svg>
-          </button>
+          <aside class="play-dock" aria-label="Your tiles and moves">
+            <div class="rack-wrapper">
+              <div id="rack" class="rack" draggable="false"></div>
+              <div class="rack-actions">
+                <button id="shuffle-rack" type="button" class="action-btn shuffle-btn" title="Shuffle tiles">
+                  <span class="btn-icon">🔀</span>
+                  <span class="btn-text">Shuffle</span>
+                </button>
+                <button id="submit-move" type="button" class="action-btn primary-btn">
+                  <span class="btn-icon">✓</span>
+                  <span class="btn-text">Submit Move</span>
+                </button>
+                <button id="clear-move" type="button" class="action-btn secondary-btn">
+                  <span class="btn-icon">✕</span>
+                  <span class="btn-text">Clear</span>
+                </button>
+              </div>
+              <div class="rack-actions-secondary">
+                <button id="pass-turn" type="button" class="action-btn pass-btn">
+                  <span class="btn-icon">⏭️</span>
+                  <span class="btn-text">Pass Turn</span>
+                </button>
+              </div>
+            </div>
+          </aside>
         </div>
       </section>
       <aside class="sidebar">

@@ -755,7 +755,24 @@ class GameState:
                 }
             if invalid_words:
                 readable = ", ".join(sorted(set(invalid_words)))
-                return {"ok": False, "error": f"Invalid word: {readable}"}
+                invalid_set = set(invalid_words)
+                invalid_details: List[Dict[str, object]] = []
+                seen_invalid: set[str] = set()
+                for entry in words:
+                    upper_word = str(entry.get("word", "")).upper()
+                    if upper_word in invalid_set and upper_word not in seen_invalid:
+                        seen_invalid.add(upper_word)
+                        invalid_details.append(
+                            {
+                                "word": upper_word,
+                                "positions": entry.get("positions", []),
+                            }
+                        )
+                return {
+                    "ok": False,
+                    "error": f"Invalid word: {readable}",
+                    "invalidWords": invalid_details,
+                }
             if score == 0:
                 premium_layout = build_premium_layout(self.board_size)
                 score = sum(

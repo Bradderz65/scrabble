@@ -148,6 +148,8 @@ regeneratePremiumLayout();
 
 const boardEl = document.getElementById('board');
 const boardAreaEl = document.querySelector('.board-area');
+const playStageEl = document.querySelector('.play-stage');
+const playDockEl = document.querySelector('.play-dock');
 const rackWrapperEl = document.querySelector('.rack-wrapper');
 const rackEl = document.getElementById('rack');
 const scoreboardEl = document.getElementById('scoreboard');
@@ -184,7 +186,14 @@ const joinSubmitBtn = document.getElementById('join-submit');
 const joinTitleEl = document.getElementById('join-title');
 const rejoinHintEl = document.getElementById('rejoin-hint');
 const joinErrorEl = document.getElementById('join-error');
+const invalidWordToastEl = document.getElementById('invalid-word-toast');
+const invalidWordToastWordsEl = document.getElementById('invalid-word-toast-words');
 const appShellEl = document.querySelector('.app-shell');
+
+let invalidWordToastTimer = null;
+let invalidWordToastHideTimer = null;
+let invalidWordToastReposition = null;
+let invalidWordToastAnimatingUntil = 0;
 const metaPointsValueEl = document.getElementById('meta-points-value');
 const universalTilesIndicatorEl = document.getElementById('universal-tiles-indicator');
 const letterPickerOverlayEl = document.getElementById('letter-picker-overlay');
@@ -269,6 +278,7 @@ function handleLetterSelection(letter) {
 
 function init() {
   initLetterPicker();
+  ensureInvalidWordToastHost();
   attachEventHandlers();
   if (playerName) {
     playerNameInput.value = playerName;
@@ -608,35 +618,62 @@ async function setBoardSize(size) {
   }
 }
 
+function isDesktopLayout() {
+  return window.innerWidth > 1024;
+}
+
+const DESKTOP_DOCK_MIN_PX = 280;
+const DESKTOP_DOCK_MAX_PX = 460;
+/** Share of play-stage width reserved for the controls column. */
+const DESKTOP_DOCK_WIDTH_RATIO = 0.38;
+
 function measureBoardConstraints() {
   const isFullscreen = document.body.classList.contains('fullscreen-mode');
   const isMobile = window.innerWidth <= 640;
   const isTablet = window.innerWidth > 640 && window.innerWidth <= 1024;
   const isCompact = isMobile || isTablet;
+  const desktop = isDesktopLayout();
   const viewportH = window.visualViewport?.height || window.innerHeight;
   const viewportW = window.visualViewport?.width || window.innerWidth;
+  const topBarEl = document.querySelector('.top-bar');
+  const mainLayoutEl = document.querySelector('.main-layout');
+  const boardSectionEl = document.querySelector('.board-section');
+  const headerH = topBarEl ? topBarEl.getBoundingClientRect().height : 0;
+  const mainPadY = mainLayoutEl
+    ? (parseFloat(getComputedStyle(mainLayoutEl).paddingTop) || 0) +
+      (parseFloat(getComputedStyle(mainLayoutEl).paddingBottom) || 0)
+    : 0;
+  const stageGap = playStageEl
+    ? parseFloat(getComputedStyle(playStageEl).gap) || 16
+    : 16;
 
   // Desktop fullscreen: grow board into space freed by hidden chrome.
   // Mobile/tablet fullscreen: same sizing as normal view (only chrome hidden).
   if (isFullscreen && boardAreaEl && !isCompact) {
-    const viewportH = window.visualViewport?.height || window.innerHeight;
-    const viewportW = window.visualViewport?.width || window.innerWidth;
     const areaRect = boardAreaEl.getBoundingClientRect();
-    const rackHeight = rackWrapperEl
-      ? rackWrapperEl.getBoundingClientRect().height
-      : 0;
-    const gap = 8;
     const safeTop = parseFloat(
       getComputedStyle(document.body).paddingTop || '0',
     );
     const safeBottom = parseFloat(
       getComputedStyle(document.body).paddingBottom || '0',
     );
-
-    // Viewport minus rack — board and rack are a single centered block (no spacer between them)
     const areaPad =
       (parseFloat(getComputedStyle(boardAreaEl).paddingTop) || 0) +
       (parseFloat(getComputedStyle(boardAreaEl).paddingBottom) || 0);
+
+    if (desktop && playDockEl) {
+      const dockW = playDockEl.getBoundingClientRect().width;
+      const boardHeight = viewportH - safeTop - safeBottom - areaPad - 20;
+      return {
+        maxWidth: Math.max(100, viewportW - dockW - stageGap - 24),
+        maxHeight: Math.max(100, boardHeight),
+      };
+    }
+
+    const rackHeight = rackWrapperEl
+      ? rackWrapperEl.getBoundingClientRect().height
+      : 0;
+    const gap = 8;
     const boardHeight =
       viewportH - rackHeight - gap - safeTop - safeBottom - areaPad - 16;
 
@@ -660,11 +697,60 @@ function measureBoardConstraints() {
     maxWidth = Math.max(100, layoutWidth - 12);
     maxHeight = viewportH * 0.68;
   } else {
-    maxWidth = viewportW * 0.6;
-    maxHeight = viewportH * 0.75;
+    const sectionW = boardSectionEl
+      ? boardSectionEl.getBoundingClientRect().width
+      : viewportW * 0.65;
+    const rackBelowH =
+      !desktop && rackWrapperEl
+        ? rackWrapperEl.getBoundingClientRect().height
+        : 0;
+    if (desktop) {
+      let dockW = getDesktopDockWidth(
+        playStageEl ? playStageEl.clientWidth : sectionW,
+      );
+      if (playDockEl) {
+        const measured = playDockEl.getBoundingClientRect().width;
+        if (measured > 0) {
+          dockW = measured;
+        }
+      }
+      maxWidth = Math.max(100, sectionW - dockW - stageGap - 20);
+    } else {
+      maxWidth = Math.max(100, sectionW - stageGap - 12);
+    }
+    maxHeight = Math.max(
+      120,
+      viewportH - headerH - mainPadY - rackBelowH - (desktop ? 20 : 48),
+    );
   }
 
   return { maxWidth, maxHeight };
+}
+
+function getDesktopDockWidth(stageWidth) {
+  const stageW = Math.max(0, stageWidth);
+  return Math.max(
+    DESKTOP_DOCK_MIN_PX,
+    Math.min(DESKTOP_DOCK_MAX_PX, Math.floor(stageW * DESKTOP_DOCK_WIDTH_RATIO)),
+  );
+}
+
+function updatePlayDockLayout() {
+  if (!playStageEl || !playDockEl) {
+    return;
+  }
+  if (!isDesktopLayout()) {
+    playStageEl.style.removeProperty('--play-dock-width');
+    playStageEl.style.removeProperty('--play-dock-left');
+    playDockEl.style.removeProperty('width');
+    playDockEl.style.removeProperty('flex');
+    return;
+  }
+
+  const dockW = getDesktopDockWidth(playStageEl.clientWidth);
+  playStageEl.style.setProperty('--play-dock-width', `${dockW}px`);
+  playStageEl.style.removeProperty('--play-dock-left');
+  playDockEl.style.removeProperty('width');
 }
 
 function applyBoardGridSize(cellSizePx) {
@@ -682,6 +768,9 @@ function updateBoardSize(size) {
   const isMobile = window.innerWidth <= 640;
   const isTablet = window.innerWidth > 640 && window.innerWidth <= 1024;
   const isFullscreen = document.body.classList.contains('fullscreen-mode');
+  if (isDesktopLayout()) {
+    updatePlayDockLayout();
+  }
   const { maxWidth, maxHeight } = measureBoardConstraints();
 
   const boardStyle = getComputedStyle(boardEl);
@@ -727,6 +816,11 @@ function updateBoardSize(size) {
   if (lastState) {
     redraw();
   }
+
+  requestAnimationFrame(() => {
+    updatePlayDockLayout();
+    requestAnimationFrame(updatePlayDockLayout);
+  });
 }
 
 function syncFullscreenModeFromNative() {
@@ -744,9 +838,15 @@ function scheduleBoardRelayout() {
   }
   requestAnimationFrame(() => {
     updateBoardSize(BOARD_SIZE);
-    requestAnimationFrame(() => updateBoardSize(BOARD_SIZE));
+    requestAnimationFrame(() => {
+      updateBoardSize(BOARD_SIZE);
+      updatePlayDockLayout();
+    });
   });
-  setTimeout(() => updateBoardSize(BOARD_SIZE), 320);
+  setTimeout(() => {
+    updateBoardSize(BOARD_SIZE);
+    updatePlayDockLayout();
+  }, 320);
 }
 
 async function attemptRejoin() {
@@ -2438,11 +2538,42 @@ function updateTouchMagnifier(point) {
   positionTouchMagnifier(point);
 }
 
+function isPointOverRack(x, y) {
+  if (!rackEl || x == null || y == null) {
+    return false;
+  }
+  const rackRect = rackEl.getBoundingClientRect();
+  if (
+    x >= rackRect.left &&
+    x <= rackRect.right &&
+    y >= rackRect.top &&
+    y <= rackRect.bottom
+  ) {
+    return true;
+  }
+  const stack = document.elementsFromPoint(x, y);
+  for (let i = 0; i < stack.length; i += 1) {
+    if (stack[i].closest?.('#rack')) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function getTouchDropFingerPoint(touchOrPoint) {
+  return touchLatestPoint || normalizeDropPoint(touchOrPoint);
+}
+
 function processTouchDropTarget(target, payload, touchOrPoint, shadow) {
   if (!payload) {
     return false;
   }
   if (payload.source === 'board') {
+    const finger = getTouchDropFingerPoint(touchOrPoint);
+    if (finger && isPointOverRack(finger.x, finger.y)) {
+      returnTileToRack(payload);
+      return true;
+    }
     const rackTarget = target?.closest && target.closest('#rack');
     if (rackTarget) {
       returnTileToRack(payload);
@@ -2786,7 +2917,11 @@ async function submitMove() {
     });
     const data = await response.json();
     if (!response.ok || !data.ok) {
-      throw new Error(data.error || 'Move rejected');
+      const rejection = new Error(data.error || 'Move rejected');
+      if (Array.isArray(data.invalidWords)) {
+        rejection.invalidWords = data.invalidWords;
+      }
+      throw rejection;
     }
     
     // Optimistically update the board immediately
@@ -2808,8 +2943,295 @@ async function submitMove() {
     fetchState(); // Fetch in background to sync and get new rack
   } catch (error) {
     console.error(error);
-    updateStatus(error.message || 'Move rejected. Check your placement.', true);
+    const message = error.message || 'Move rejected. Check your placement.';
+    if (isInvalidWordError(message)) {
+      showInvalidWordToast(message, error.invalidWords);
+    } else {
+      updateStatus(message, true);
+    }
   }
+}
+
+function isInvalidWordError(message) {
+  return /invalid word/i.test(String(message || '').trim());
+}
+
+function ensureInvalidWordToastHost() {
+  if (!invalidWordToastEl || !boardAreaEl) {
+    return null;
+  }
+  if (invalidWordToastEl.parentElement !== boardAreaEl) {
+    const fullscreenBtn = boardAreaEl.querySelector('.fullscreen-btn');
+    if (fullscreenBtn) {
+      boardAreaEl.insertBefore(invalidWordToastEl, fullscreenBtn);
+    } else {
+      boardAreaEl.appendChild(invalidWordToastEl);
+    }
+  }
+  return boardAreaEl;
+}
+
+function parseInvalidWords(message) {
+  const match = String(message || '').match(/^invalid word:\s*(.+)$/i);
+  if (!match) {
+    return [];
+  }
+  return match[1]
+    .split(',')
+    .map((word) => word.trim())
+    .filter(Boolean);
+}
+
+function pickPrimaryInvalidWord(invalidWords, parsedWords) {
+  if (Array.isArray(invalidWords) && invalidWords.length) {
+    const withPositions = invalidWords.filter(
+      (entry) => Array.isArray(entry?.positions) && entry.positions.length
+    );
+    if (withPositions.length) {
+      const pendingKeys = new Set(Object.keys(pendingPlacements));
+      const scored = withPositions.map((entry) => {
+        const overlap = entry.positions.filter((pos) =>
+          pendingKeys.has(makeCellKey(pos.row, pos.col))
+        ).length;
+        return { entry, overlap };
+      });
+      scored.sort((a, b) => b.overlap - a.overlap);
+      return scored[0].entry;
+    }
+    return invalidWords[0];
+  }
+  if (parsedWords.length) {
+    return { word: parsedWords[0], positions: [] };
+  }
+  return null;
+}
+
+function computeInvalidWordAnchor(invalidWords, parsedWords) {
+  const primary = pickPrimaryInvalidWord(invalidWords, parsedWords);
+  const positions = primary?.positions;
+  if (!Array.isArray(positions) || !positions.length || !boardEl) {
+    if (boardEl) {
+      const boardRect = boardEl.getBoundingClientRect();
+      return {
+        x: boardRect.left + boardRect.width / 2,
+        y: boardRect.top + boardRect.height / 2,
+      };
+    }
+    return null;
+  }
+
+  const rects = positions
+    .map(({ row, col }) => {
+      const cellIndex = row * BOARD_SIZE + col;
+      const cell = boardEl.children[cellIndex];
+      return cell?.getBoundingClientRect();
+    })
+    .filter((rect) => rect && rect.width > 0);
+
+  if (!rects.length) {
+    return null;
+  }
+
+  const left = Math.min(...rects.map((rect) => rect.left));
+  const right = Math.max(...rects.map((rect) => rect.right));
+  const top = Math.min(...rects.map((rect) => rect.top));
+  return {
+    x: (left + right) / 2,
+    y: top,
+  };
+}
+
+function getInvalidWordToastBubble() {
+  return invalidWordToastEl?.querySelector('.invalid-word-toast-bubble');
+}
+
+function measureInvalidWordToastSize() {
+  if (!invalidWordToastEl) {
+    return { width: 0, height: 0 };
+  }
+  const bubble = getInvalidWordToastBubble();
+  if (bubble) {
+    bubble.classList.remove('pop-in');
+  }
+  void invalidWordToastEl.offsetWidth;
+  return {
+    width: invalidWordToastEl.offsetWidth,
+    height: invalidWordToastEl.offsetHeight,
+  };
+}
+
+function clampInvalidWordToastPosition(x, y, size, hostRect) {
+  if (!invalidWordToastEl) {
+    return { x, y };
+  }
+  const pad = 6;
+  const width = size?.width || invalidWordToastEl.offsetWidth || 80;
+  const height = size?.height || invalidWordToastEl.offsetHeight || 24;
+  const bounds = hostRect || {
+    left: 0,
+    top: 0,
+    width: window.innerWidth,
+    height: window.innerHeight,
+  };
+  const minX = bounds.left + pad + width / 2;
+  const maxX = bounds.left + bounds.width - pad - width / 2;
+  const minY = bounds.top + pad + height + 4;
+  const maxY = bounds.top + bounds.height - pad;
+  const clampedX = Math.max(minX, Math.min(maxX, x));
+  const clampedY = Math.max(minY, Math.min(maxY, y));
+  return { x: clampedX, y: clampedY };
+}
+
+function positionInvalidWordToast(invalidWords, parsedWords) {
+  if (!invalidWordToastEl) {
+    return;
+  }
+  const host = ensureInvalidWordToastHost();
+  const anchor = computeInvalidWordAnchor(invalidWords, parsedWords);
+  if (!anchor) {
+    return;
+  }
+  const hostRect = host
+    ? host.getBoundingClientRect()
+    : { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight };
+  const size = measureInvalidWordToastSize();
+  const clampedViewport = clampInvalidWordToastPosition(
+    anchor.x,
+    anchor.y,
+    size,
+    hostRect
+  );
+  const clamped = {
+    x: clampedViewport.x - hostRect.left,
+    y: clampedViewport.y - hostRect.top,
+  };
+  invalidWordToastEl.style.position = 'absolute';
+  invalidWordToastEl.style.left = `${clamped.x}px`;
+  invalidWordToastEl.style.top = `${clamped.y}px`;
+}
+
+function detachInvalidWordToastListeners() {
+  if (!invalidWordToastReposition) {
+    return;
+  }
+  window.removeEventListener('resize', invalidWordToastReposition);
+  window.removeEventListener('scroll', invalidWordToastReposition, true);
+  invalidWordToastReposition = null;
+}
+
+function clearStatusForInvalidWordToast() {
+  if (!statusMessageEl) {
+    return;
+  }
+  statusMessageEl.classList.remove('error');
+  statusMessageEl.dataset.auto = '1';
+  if (lastState) {
+    if (!playerId) {
+      statusMessageEl.textContent = 'Join the game to get a rack of tiles.';
+    } else if (canPlayThisTurn) {
+      statusMessageEl.textContent = 'Your turn! Place tiles on the board.';
+      statusMessageEl.classList.add('success');
+    } else if (currentPlayerName) {
+      statusMessageEl.textContent = `Waiting for ${currentPlayerName}...`;
+    } else {
+      statusMessageEl.textContent = 'Waiting for another player to join.';
+    }
+  }
+}
+
+function showInvalidWordToast(message, invalidWords) {
+  if (!invalidWordToastEl || !invalidWordToastWordsEl) {
+    return;
+  }
+  ensureInvalidWordToastHost();
+  clearStatusForInvalidWordToast();
+  const parsedWords = parseInvalidWords(message);
+  const primary = pickPrimaryInvalidWord(invalidWords, parsedWords);
+  const labelWords = parsedWords.length
+    ? parsedWords
+    : Array.isArray(invalidWords)
+      ? invalidWords.map((entry) => entry?.word).filter(Boolean)
+      : [];
+  const displayWord = primary?.word || labelWords[0] || '???';
+  invalidWordToastWordsEl.textContent = displayWord;
+  invalidWordToastEl.setAttribute(
+    'aria-label',
+    labelWords.length > 1
+      ? `Not in dictionary: ${labelWords.join(', ')}`
+      : `Not in dictionary: ${displayWord}`
+  );
+
+  if (invalidWordToastTimer) {
+    clearTimeout(invalidWordToastTimer);
+    invalidWordToastTimer = null;
+  }
+  if (invalidWordToastHideTimer) {
+    clearTimeout(invalidWordToastHideTimer);
+    invalidWordToastHideTimer = null;
+  }
+  detachInvalidWordToastListeners();
+
+  const toastBubbleEl = getInvalidWordToastBubble();
+  invalidWordToastEl.classList.remove('hidden', 'hiding');
+  invalidWordToastEl.classList.add('preparing');
+  if (toastBubbleEl) {
+    toastBubbleEl.classList.remove('pop-in');
+  }
+
+  positionInvalidWordToast(invalidWords, parsedWords);
+
+  invalidWordToastAnimatingUntil = Date.now() + 240;
+  invalidWordToastReposition = () => {
+    if (Date.now() < invalidWordToastAnimatingUntil) {
+      return;
+    }
+    positionInvalidWordToast(invalidWords, parsedWords);
+  };
+  window.addEventListener('resize', invalidWordToastReposition);
+  window.addEventListener('scroll', invalidWordToastReposition, true);
+
+  requestAnimationFrame(() => {
+    positionInvalidWordToast(invalidWords, parsedWords);
+    requestAnimationFrame(() => {
+      invalidWordToastEl.classList.remove('preparing');
+      if (toastBubbleEl) {
+        void toastBubbleEl.offsetWidth;
+        toastBubbleEl.classList.add('pop-in');
+      }
+    });
+  });
+
+  invalidWordToastTimer = setTimeout(() => {
+    hideInvalidWordToast();
+  }, 3200);
+}
+
+function hideInvalidWordToast() {
+  if (!invalidWordToastEl) {
+    return;
+  }
+  invalidWordToastEl.classList.remove('preparing');
+  invalidWordToastEl.classList.add('hiding');
+  const toastBubbleEl = getInvalidWordToastBubble();
+  if (toastBubbleEl) {
+    toastBubbleEl.classList.remove('pop-in');
+  }
+  invalidWordToastAnimatingUntil = 0;
+  detachInvalidWordToastListeners();
+  if (invalidWordToastTimer) {
+    clearTimeout(invalidWordToastTimer);
+    invalidWordToastTimer = null;
+  }
+  if (invalidWordToastHideTimer) {
+    clearTimeout(invalidWordToastHideTimer);
+  }
+  invalidWordToastHideTimer = setTimeout(() => {
+    invalidWordToastEl.classList.add('hidden');
+    invalidWordToastEl.classList.remove('hiding');
+    invalidWordToastEl.style.left = '';
+    invalidWordToastEl.style.top = '';
+    invalidWordToastHideTimer = null;
+  }, 140);
 }
 
 function shuffleRack() {
