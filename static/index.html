@@ -6,7 +6,26 @@
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="color-scheme" content="light dark" />
   <title>Scrabble Game</title>
+  <script>
+    /* Apply theme before paint to avoid a light flash */
+    (function () {
+      try {
+        var key = 'scrabbleTheme';
+        var stored = localStorage.getItem(key);
+        var dark =
+          stored === 'dark' ||
+          (stored !== 'light' &&
+            window.matchMedia &&
+            window.matchMedia('(prefers-color-scheme: dark)').matches);
+        document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+        document.documentElement.style.colorScheme = dark ? 'dark' : 'light';
+      } catch (e) {
+        document.documentElement.setAttribute('data-theme', 'light');
+      }
+    })();
+  </script>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link
@@ -42,6 +61,7 @@
       <p class="archives-subtitle">Resume a parked game where you left off, or park the current one and start new.</p>
       <ul id="archives-list" class="archives-list"></ul>
       <p id="archives-empty" class="archives-empty hidden">No saved games yet. Use Park &amp; New Game to save progress.</p>
+      <p class="archives-host-note">Park, restore, reset, and delete are host-only (first player to join).</p>
       <button id="archives-close" type="button" class="secondary-btn">Close</button>
     </div>
   </div>
@@ -64,6 +84,15 @@
   <div class="app-shell">
     <header class="top-bar">
       <div class="header-left">
+        <button id="theme-toggle" type="button" class="icon-btn theme-toggle-btn" aria-label="Toggle dark mode" title="Toggle dark mode">
+          <svg class="theme-icon theme-icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M21 14.5A8.5 8.5 0 1 1 9.5 3 7 7 0 0 0 21 14.5z"/>
+          </svg>
+          <svg class="theme-icon theme-icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"/>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/>
+          </svg>
+        </button>
         <div class="dropdown-container">
           <button id="danger-menu-btn" type="button" class="icon-btn danger-menu-btn settings-btn" aria-label="Game options menu" title="Game options">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
@@ -99,10 +128,11 @@
       <div class="brand">Scrabble</div>
       <div class="header-right">
         <div class="player-meta" id="player-meta"></div>
-        <div class="meta-points-display" id="meta-points-display">
+        <div class="meta-points-display" id="meta-points-display" title="Meta points: earn 1 per 8 points scored. Every 2 meta points grants one universal (blank) tile worth 0 points.">
           <span class="meta-points-label">Meta</span>
           <span class="meta-points-value" id="meta-points-value">0</span>
-          <span class="universal-tiles-indicator" id="universal-tiles-indicator" title="Universal tiles available"></span>
+          <span class="universal-tiles-indicator" id="universal-tiles-indicator" title="Universal blank tiles available (0 points, any letter)"></span>
+          <button type="button" class="meta-help-btn" id="meta-help-btn" aria-label="About meta points" title="About meta points">?</button>
         </div>
         <div class="bag-info" id="bag-info"></div>
       </div>
@@ -165,6 +195,17 @@
                   <span class="btn-icon">⏭️</span>
                   <span class="btn-text">Pass Turn</span>
                 </button>
+                <button id="exchange-tiles" type="button" class="action-btn exchange-btn" title="Swap tiles with the bag (needs 7+ in bag)">
+                  <span class="btn-icon">🔄</span>
+                  <span class="btn-text">Exchange</span>
+                </button>
+              </div>
+              <div id="exchange-bar" class="exchange-bar hidden">
+                <p class="exchange-hint">Tap tiles on your rack to select them, then confirm the exchange.</p>
+                <div class="exchange-bar-actions">
+                  <button id="exchange-confirm" type="button" class="action-btn primary-btn" disabled>Exchange selected</button>
+                  <button id="exchange-cancel" type="button" class="action-btn secondary-btn">Cancel</button>
+                </div>
               </div>
             </div>
           </aside>
@@ -182,10 +223,36 @@
         <section class="panel" id="status-panel">
           <h2>Status</h2>
           <div id="status-message" class="status-message"></div>
+          <div id="preview-warning" class="preview-warning hidden" role="status"></div>
+        </section>
+        <section class="panel legend-panel" id="legend-panel">
+          <h2>Board key</h2>
+          <ul class="premium-legend">
+            <li><span class="legend-swatch premium-tw">TW</span> Triple word</li>
+            <li><span class="legend-swatch premium-dw">DW</span> Double word</li>
+            <li><span class="legend-swatch premium-tl">TL</span> Triple letter</li>
+            <li><span class="legend-swatch premium-dl">DL</span> Double letter</li>
+            <li><span class="legend-swatch premium-center">★</span> Center (double word)</li>
+          </ul>
+          <p class="legend-meta-note">Meta: 1 per 8 pts scored · 2 meta = 1 blank (0 pts) · Bingo +50 for using all 7 tiles</p>
         </section>
       </aside>
     </main>
   </div>
+
+  <div id="game-over-overlay" class="overlay hidden">
+    <div class="overlay-card game-over-card">
+      <h1>Game over</h1>
+      <p id="game-over-reason" class="game-over-reason"></p>
+      <ol id="game-over-standings" class="game-over-standings"></ol>
+      <div class="game-over-actions">
+        <button id="game-over-close" type="button" class="secondary-btn">Keep viewing</button>
+        <button id="game-over-new" type="button" class="primary-btn">Park &amp; new game</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="turn-toast" class="turn-toast hidden" role="status" aria-live="polite"></div>
 
   <!-- Letter selection popup for universal tiles -->
   <div id="letter-picker-overlay" class="letter-picker-overlay hidden">

@@ -203,14 +203,16 @@ class SavedGameResumeHttpTests(unittest.TestCase):
         brad, angela, center = _midgame_fixture(game)
         brad_id = brad["playerId"]
 
-        status, parked = self._request("POST", "/archive", {"label": "Parked"})
+        status, parked = self._request(
+            "POST", "/archive", {"label": "Parked", "playerId": brad_id}
+        )
         self.assertEqual(status, 200)
         archive_id = parked["archiveId"]
 
         status, restored = self._request(
             "POST",
             "/restore",
-            {"archiveId": archive_id, "parkCurrent": False},
+            {"archiveId": archive_id, "parkCurrent": False, "playerId": brad_id},
         )
         self.assertEqual(status, 200)
         self.assertTrue(restored["gameActive"])

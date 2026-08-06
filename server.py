@@ -89,12 +89,33 @@ LETTER_VALUES = {
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 STATIC_ROOT = PROJECT_ROOT / "static"
+DATA_ROOT = PROJECT_ROOT / "data"
 _save_override = os.environ.get("SCRABBLE_SAVE_FILE")
 SAVE_FILE = Path(_save_override) if _save_override else PROJECT_ROOT / "game_save.json"
 _archives_override = os.environ.get("SCRABBLE_ARCHIVES_DIR")
 ARCHIVES_DIR = Path(_archives_override) if _archives_override else PROJECT_ROOT / "archives"
 _ARCHIVE_ID_PATTERN = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$")
 _PERSIST_MODULE_NAME = "_scrabble_persist"
+RACK_SIZE = 7
+BINGO_BONUS = 50
+# Standard Scrabble: game ends after every player has passed twice in a row.
+PASS_ROUNDS_TO_END = 2
+MIN_BAG_FOR_EXCHANGE = 7
+
+# Scrabble-common words often missing from system dictionaries.
+SCRABBLE_EXTRA_WORDS = frozenset(
+    {
+        "AA", "AB", "AD", "AE", "AG", "AH", "AI", "AL", "AM", "AN", "AR", "AS", "AT",
+        "AW", "AX", "AY", "BA", "BE", "BI", "BO", "BY", "DA", "DE", "DI", "DO", "ED",
+        "EF", "EH", "EL", "EM", "EN", "ER", "ES", "ET", "EW", "EX", "FA", "FE", "GI",
+        "GO", "HA", "HE", "HI", "HM", "HO", "ID", "IF", "IN", "IS", "IT", "JO", "KA",
+        "KI", "LA", "LI", "LO", "MA", "ME", "MI", "MM", "MO", "MU", "MY", "NA", "NE",
+        "NO", "NU", "OD", "OE", "OF", "OH", "OI", "OK", "OM", "ON", "OP", "OR", "OS",
+        "OW", "OX", "OY", "PA", "PE", "PI", "PO", "QI", "RE", "SH", "SI", "SO", "TA",
+        "TE", "TI", "TO", "UH", "UM", "UN", "UP", "US", "UT", "WE", "WO", "XI", "XU",
+        "YA", "YE", "YO", "ZA", "QAT", "QIS", "ZAS", "XU", "CWM", "JIAO", "EUOI",
+    }
+)
 
 
 def _validate_archive_id(archive_id: str) -> str:
@@ -288,12 +309,60 @@ def discover_host_ips() -> List[str]:
     return sorted(addresses)
 
 
-@lru_cache(maxsize=4096)
-def is_valid_word(word: str) -> bool:
-    """Return True if the word exists according to dictionaryapi.dev."""
+_local_word_set: Optional[set[str]] = None
+_local_words_lock = threading.Lock()
 
-    if not word:
-        return False
+
+def _load_local_word_set() -> set[str]:
+    """Load offline dictionary: extras + bundled files + system word lists.
+
+    All available sources are merged. (Earlier builds stopped after the small
+    bundled words.txt, which rejected valid words like ROME.)
+    """
+    words: set[str] = set(SCRABBLE_EXTRA_WORDS)
+    words.update({"A", "I"})
+
+    candidates = [
+        DATA_ROOT / "words.txt",
+        DATA_ROOT / "scrabble-words.txt",
+        Path("/usr/share/dict/words"),
+        Path("/usr/share/dict/linux.words"),
+    ]
+    for path in candidates:
+        try:
+            if not path.is_file():
+                continue
+            with path.open("r", encoding="utf-8", errors="ignore") as handle:
+                for line in handle:
+                    token = line.strip().upper()
+                    if token.isalpha() and 2 <= len(token) <= 15:
+                        words.add(token)
+        except OSError:
+            continue
+    return words
+
+
+def get_local_words() -> set[str]:
+    global _local_word_set
+    if _local_word_set is not None:
+        return _local_word_set
+    with _local_words_lock:
+        if _local_word_set is None:
+            _local_word_set = _load_local_word_set()
+        return _local_word_set
+
+
+def _online_dictionary_enabled() -> bool:
+    return os.environ.get("SCRABBLE_ONLINE_DICT", "1").strip().lower() not in {
+        "0",
+        "false",
+        "no",
+        "off",
+    }
+
+
+def _lookup_word_online(word: str) -> bool:
+    """Return True/False from the remote API; raise on transport failures."""
     url = f"https://api.dictionaryapi.dev/api/v2/entries/en/{quote(word.lower())}"
     request = urllib.request.Request(
         url,
@@ -308,7 +377,6 @@ def is_valid_word(word: str) -> bool:
             if status == 404:
                 return False
             if 200 <= status < 300:
-                # Successful lookups return a JSON array; we do not need the payload contents
                 return True
             raise DictionaryLookupError(f"Unexpected dictionary response status {status}")
     except urllib.error.HTTPError as exc:
@@ -317,6 +385,58 @@ def is_valid_word(word: str) -> bool:
         raise DictionaryLookupError(f"Dictionary API HTTP error {exc.code}") from exc
     except urllib.error.URLError as exc:
         raise DictionaryLookupError("Dictionary API unreachable") from exc
+
+
+@lru_cache(maxsize=8192)
+def is_valid_word(word: str) -> bool:
+    """Validate a word via local dictionary first, then optional online API."""
+    if not word:
+        return False
+    upper = word.upper()
+    if upper in get_local_words():
+        return True
+    # Single-letter plays are only legal for A/I (already in local set).
+    if len(upper) == 1:
+        return False
+    if not _online_dictionary_enabled():
+        return False
+    try:
+        ok = _lookup_word_online(upper)
+        # Remember online hits in the local set for offline/restarts this process.
+        if ok:
+            get_local_words().add(upper)
+        return ok
+    except DictionaryLookupError:
+        # Offline / API failure: rely on local list only (do not block the game).
+        return False
+
+
+def letter_point_value(cell_letter: Optional[str]) -> int:
+    """Point value for a board cell. Lowercase marks a blank/universal origin (0 pts)."""
+    if not cell_letter:
+        return 0
+    if cell_letter == "*" or cell_letter.islower():
+        return 0
+    return LETTER_VALUES.get(cell_letter.upper(), 0)
+
+
+def display_letter(cell_letter: Optional[str]) -> Optional[str]:
+    if cell_letter is None:
+        return None
+    if cell_letter == "*":
+        return "*"
+    return cell_letter.upper()
+
+
+def board_cell_is_blank(cell_letter: Optional[str]) -> bool:
+    return bool(cell_letter) and cell_letter != "*" and cell_letter.islower()
+
+
+def admin_token_ok(provided: Optional[str]) -> bool:
+    expected = os.environ.get("SCRABBLE_ADMIN_TOKEN", "").strip()
+    if not expected:
+        return False
+    return bool(provided) and provided.strip() == expected
 
 
 def build_premium_layout(board_size: int) -> Dict[Tuple[int, int], List[str]]:
@@ -429,14 +549,18 @@ def score_word_positions(
     placement_map: Dict[Tuple[int, int], str],
     premium_layout: Dict[Tuple[int, int], List[str]],
 ) -> int:
-    """Score one word using letter/word multipliers on newly placed tiles only."""
+    """Score one word using letter/word multipliers on newly placed tiles only.
+
+    Blank/universal tiles are stored lowercase on the board and always score 0
+    letter points (premium word multipliers still apply).
+    """
     word_sum = 0
     word_multiplier = 1
     for row, col in positions:
         letter = board[row][col]
         if not letter:
             continue
-        letter_value = LETTER_VALUES.get(letter, 0)
+        letter_value = letter_point_value(letter)
         if (row, col) in placement_map:
             premium = effective_premium(premium_layout.get((row, col), []))
             if premium == "dl":
@@ -476,11 +600,45 @@ class GameState:
         self.last_move: Optional[Dict[str, object]] = None
         self.last_word_positions: List[Dict[str, int]] = []
         self.auto_save: bool = True  # Enable auto-save by default
+        self.host_player_id: Optional[str] = None
+        self.consecutive_passes: int = 0
+        self.game_over: bool = False
+        self.game_over_reason: Optional[str] = None
+        self.final_scores: Optional[Dict[str, object]] = None
 
     def _is_game_active(self) -> bool:
+        if self.game_over:
+            return True  # still "a game" until reset; join blocked via rejoin-only
         return any(cell is not None for row in self.board for cell in row) or bool(
             self.move_history
         )
+
+    def _is_host(self, player_id: Optional[str], admin_token: Optional[str] = None) -> bool:
+        if admin_token_ok(admin_token):
+            return True
+        if not self.players:
+            return True
+        if not player_id:
+            return False
+        if self.host_player_id and player_id == self.host_player_id:
+            return True
+        # Recover host if missing after older saves
+        if not self.host_player_id and player_id in self.players:
+            self.host_player_id = player_id
+            return True
+        return False
+
+    def require_host(
+        self, player_id: Optional[str], admin_token: Optional[str] = None
+    ) -> Optional[str]:
+        """Return an error message if the actor is not allowed to manage the game."""
+        with self.lock:
+            if self._is_host(player_id, admin_token):
+                return None
+            host_name = "the host"
+            if self.host_player_id and self.host_player_id in self.players:
+                host_name = str(self.players[self.host_player_id].get("name") or "the host")
+            return f"Only {host_name} can do that."
 
     def set_board_size(self, size: int) -> None:
         """Set the board size for a new game."""
@@ -507,6 +665,11 @@ class GameState:
             self.current_turn_index = 0
             self.last_move = None
             self.last_word_positions = []
+            self.host_player_id = None
+            self.consecutive_passes = 0
+            self.game_over = False
+            self.game_over_reason = None
+            self.final_scores = None
         self.clear_save_file()
         self.save_to_file()
 
@@ -540,7 +703,7 @@ class GameState:
                 )
 
             player_id = uuid.uuid4().hex
-            rack = self._draw_tiles(7)
+            rack = self._draw_tiles(RACK_SIZE)
             self.players[player_id] = {
                 "id": player_id,
                 "name": normalized_name,
@@ -553,6 +716,8 @@ class GameState:
             self.turn_order.append(player_id)
             if len(self.turn_order) == 1:
                 self.current_turn_index = 0
+            if not self.host_player_id:
+                self.host_player_id = player_id
 
             result = self._player_join_response(self.players[player_id], rejoined=False)
 
@@ -561,7 +726,27 @@ class GameState:
 
     def get_state(self, player_id: Optional[str]) -> Dict[str, object]:
         with self.lock:
-            board_repr = [[cell for cell in row] for row in self.board]
+            # Expose uppercase letters + blank flags for the client.
+            board_repr: List[List[Optional[Dict[str, object]]]] = []
+            for row in self.board:
+                board_row: List[Optional[Dict[str, object]]] = []
+                for cell in row:
+                    if cell is None:
+                        board_row.append(None)
+                    else:
+                        board_row.append(
+                            {
+                                "letter": display_letter(cell),
+                                "blank": board_cell_is_blank(cell),
+                            }
+                        )
+                board_repr.append(board_row)
+
+            # Backward-compatible simple letter grid for older clients / tests.
+            board_letters = [
+                [display_letter(cell) for cell in row] for row in self.board
+            ]
+
             players = [
                 {
                     "id": pdata["id"],
@@ -589,28 +774,42 @@ class GameState:
             game_active = self._is_game_active()
 
             current_player_id = None
-            if self.turn_order:
+            if not self.game_over and self.turn_order:
                 current_index = min(self.current_turn_index, len(self.turn_order) - 1)
                 current_player_id = self.turn_order[current_index]
                 if current_player_id not in self.players:
                     current_player_id = None
 
             rejoin_open = game_active and bool(self.players)
+            can_exchange = (
+                not self.game_over
+                and len(self.tile_bag) >= MIN_BAG_FOR_EXCHANGE
+            )
 
             response: Dict[str, object] = {
-                "board": board_repr,
+                "board": board_letters,
+                "boardTiles": board_repr,
                 "boardSize": self.board_size,
                 "players": players,
                 "tileBagCount": len(self.tile_bag),
                 "recentMoves": self.move_history[-5:],
                 "currentPlayerId": current_player_id,
-                "currentPlayerName": self.players.get(current_player_id, {}).get("name"),
+                "currentPlayerName": self.players.get(current_player_id, {}).get("name")
+                if current_player_id
+                else None,
                 "gameActive": game_active,
-                "joinOpen": not game_active or not self.players,
+                "gameOver": self.game_over,
+                "gameOverReason": self.game_over_reason,
+                "finalScores": self.final_scores,
+                "joinOpen": (not game_active or not self.players) and not self.game_over,
                 "rejoinOpen": rejoin_open,
                 "lobbyPlayers": lobby_players,
+                "hostPlayerId": self.host_player_id,
+                "consecutivePasses": self.consecutive_passes,
+                "canExchange": can_exchange,
+                "rackSize": RACK_SIZE,
             }
-            
+
             # Add meta points info for all players
             if self.players:
                 meta_points_info = {}
@@ -639,6 +838,7 @@ class GameState:
                 response["yourName"] = pdata["name"]
                 response["yourMetaPoints"] = pdata.get("metaPoints", 0)
                 response["yourUniversalTiles"] = pdata.get("universalTiles", 0)
+                response["youAreHost"] = player_id == self.host_player_id
             return response
 
     def play_tiles(
@@ -653,50 +853,45 @@ class GameState:
                 row = int(placement["row"])
                 col = int(placement["col"])
                 letter = str(placement["letter"]).upper()
-                # For universal tiles, get the selected letter
                 selected_letter = str(placement.get("selectedLetter", letter)).upper()
             except (KeyError, TypeError, ValueError):
                 return {"ok": False, "error": "Invalid placement payload"}
-            
-            # Check if the tile being placed is valid
+
             if letter not in LETTER_VALUES:
                 return {"ok": False, "error": f"Unsupported tile '{letter}'"}
-            
-            # For universal tiles, validate the selected letter
+
+            if not (0 <= row < self.board_size and 0 <= col < self.board_size):
+                return {"ok": False, "error": "Placement out of bounds"}
+
             if letter == "*":
                 if selected_letter not in LETTER_VALUES or selected_letter == "*":
-                    return {"ok": False, "error": "Universal tile must be assigned a valid letter"}
-                # Use the selected letter for board placement and scoring
-                normalized.append((row, col, letter, selected_letter))
+                    return {
+                        "ok": False,
+                        "error": "Universal tile must be assigned a valid letter",
+                    }
+                # Lowercase on board = blank origin (0 points).
+                board_letter = selected_letter.lower()
+                normalized.append((row, col, letter, board_letter))
             else:
-                if not (0 <= row < self.board_size and 0 <= col < self.board_size):
-                    return {"ok": False, "error": "Placement out of bounds"}
                 normalized.append((row, col, letter, letter))
 
         with self.lock:
+            if self.game_over:
+                return {"ok": False, "error": "Game is over"}
+
             if player_id not in self.players:
                 return {"ok": False, "error": "Unknown player"}
 
             player = self.players[player_id]
             rack_counter = Counter(player["rack"])
 
-            if self.turn_order:
-                self.turn_order = [pid for pid in self.turn_order if pid in self.players]
-                if not self.turn_order:
-                    self.turn_order.append(player_id)
-                    self.current_turn_index = 0
-                self.current_turn_index %= len(self.turn_order)
-                expected_player_id = self.turn_order[self.current_turn_index]
-                if player_id != expected_player_id:
-                    current_name = self.players.get(expected_player_id, {}).get("name", "another player")
-                    return {
-                        "ok": False,
-                        "error": f"It's {current_name}'s turn.",
-                    }
+            turn_error = self._ensure_player_turn_unlocked(player_id)
+            if turn_error:
+                return turn_error
 
             placement_map: Dict[Tuple[int, int], str] = {}
-            tile_to_letter_map: Dict[Tuple[int, int], Tuple[str, str]] = {}  # Maps position to (original_tile, actual_letter)
-            for row, col, original_tile, actual_letter in normalized:
+            tile_to_letter_map: Dict[Tuple[int, int], str] = {}
+            for row, col, original_tile, board_letter in normalized:
                 if (row, col) in placement_map:
                     return {"ok": False, "error": "Duplicate tile placement"}
                 if self.board[row][col] is not None:
@@ -704,26 +899,30 @@ class GameState:
                 if rack_counter[original_tile] <= 0:
                     return {"ok": False, "error": f"Tile '{original_tile}' not in rack"}
                 rack_counter[original_tile] -= 1
-                placement_map[(row, col)] = actual_letter  # Use actual letter for board
-                tile_to_letter_map[(row, col)] = (original_tile, actual_letter)
+                placement_map[(row, col)] = board_letter
+                tile_to_letter_map[(row, col)] = original_tile
 
             if len(placement_map) > 1:
                 rows = {row for row, _col in placement_map}
                 cols = {col for _row, col in placement_map}
                 if len(rows) != 1 and len(cols) != 1:
-                    return {"ok": False, "error": "Tiles must align in a single row or column"}
+                    return {
+                        "ok": False,
+                        "error": "Tiles must align in a single row or column",
+                    }
 
             board_empty = all(cell is None for row in self.board for cell in row)
             if board_empty:
                 center_row, center_col = (self.board_size // 2, self.board_size // 2)
                 if (center_row, center_col) not in placement_map:
-                    return {"ok": False, "error": "First move must cover the center tile"}
+                    return {
+                        "ok": False,
+                        "error": "First move must cover the center tile",
+                    }
 
-            touches_existing = False
-            for row, col in placement_map:
-                if self._touches_existing_tile(row, col):
-                    touches_existing = True
-
+            touches_existing = any(
+                self._touches_existing_tile(row, col) for row, col in placement_map
+            )
             if not board_empty and not touches_existing:
                 return {"ok": False, "error": "Move must connect to existing tiles"}
 
@@ -733,13 +932,19 @@ class GameState:
                     columns = sorted(col for _row, col in placement_map)
                     for idx in range(columns[0], columns[-1] + 1):
                         if (row, idx) not in placement_map and self.board[row][idx] is None:
-                            return {"ok": False, "error": "Placed tiles must form a continuous word"}
+                            return {
+                                "ok": False,
+                                "error": "Placed tiles must form a continuous word",
+                            }
                 else:
                     col = next(iter({col for _, col in placement_map}))
                     rows_sorted = sorted(row for row, _col in placement_map)
                     for idx in range(rows_sorted[0], rows_sorted[-1] + 1):
                         if (idx, col) not in placement_map and self.board[idx][col] is None:
-                            return {"ok": False, "error": "Placed tiles must form a continuous word"}
+                            return {
+                                "ok": False,
+                                "error": "Placed tiles must form a continuous word",
+                            }
 
             temp_board = [row[:] for row in self.board]
             for (row, col), letter in placement_map.items():
@@ -773,88 +978,290 @@ class GameState:
                     "error": f"Invalid word: {readable}",
                     "invalidWords": invalid_details,
                 }
-            if score == 0:
+            if score == 0 and placement_map:
                 premium_layout = build_premium_layout(self.board_size)
                 score = sum(
-                    score_word_positions([(row, col)], temp_board, placement_map, premium_layout)
+                    score_word_positions(
+                        [(row, col)], temp_board, placement_map, premium_layout
+                    )
                     for row, col in placement_map
                 )
 
+            bingo = len(placement_map) == RACK_SIZE
+            if bingo:
+                score += BINGO_BONUS
+
             for (row, col), letter in placement_map.items():
                 self.board[row][col] = letter
-                # Remove the original tile from rack (not the selected letter for universal tiles)
-                original_tile = tile_to_letter_map[(row, col)][0]
+                original_tile = tile_to_letter_map[(row, col)]
                 player["rack"].remove(original_tile)
-                # Decrement universal tile counter if using a universal tile
                 if original_tile == "*":
-                    current_count = player.get("universalTiles", 0)
-                    player["universalTiles"] = max(0, current_count - 1)
+                    player["universalTiles"] = max(0, int(player.get("universalTiles", 0)) - 1)
 
-            # Return all remaining tiles to the bag (except universal tiles)
-            tiles_to_return = [tile for tile in player["rack"] if tile != "*"]
-            universal_tiles = [tile for tile in player["rack"] if tile == "*"]
-            self.tile_bag.extend(tiles_to_return)
-            random.shuffle(self.tile_bag)
-            
-            # Draw 7 new tiles (or as many as available)
-            player["rack"] = universal_tiles[:]  # Keep universal tiles
-            drawn = self._draw_tiles(min(7 - len(player["rack"]), len(self.tile_bag)))
-            player["rack"].extend(drawn)
-            random.shuffle(player["rack"])
-            
-            # Update regular score
             old_score = int(player["score"])
             player["score"] = old_score + score
-            
-            # Award meta points (1 meta point per 8 regular points earned)
+
+            # Meta points: 1 per 8 points scored this turn (including bingo).
             meta_points_earned = score // 8
-            old_meta_points = player.get("metaPoints", 0)
+            old_meta_points = int(player.get("metaPoints", 0))
             new_meta_points = old_meta_points + meta_points_earned
             player["metaPoints"] = new_meta_points
-            
-            # Award universal tiles (1 universal tile per 2 meta points, max 1 universal tile at a time)
-            current_universal_tiles = player.get("universalTiles", 0)
-            if new_meta_points >= 2 and current_universal_tiles == 0:
-                tiles_to_award = new_meta_points // 2
-                already_awarded = old_meta_points // 2
-                new_tiles = tiles_to_award - already_awarded
-                if new_tiles > 0:
-                    # Cap at 1 universal tile maximum
-                    player["universalTiles"] = 1
-                    # Add 1 universal tile to rack (represented as "*")
-                    player["rack"].append("*")
+
+            will_award_universal = self._should_award_universal(
+                player, old_meta_points, new_meta_points
+            )
+            # Keep unplayed tiles; only draw enough to refill (leave room for a new *).
+            self._refill_rack_after_play(
+                player, reserve_for_universal=will_award_universal
+            )
+            if will_award_universal:
+                player["rack"].append("*")
+                player["universalTiles"] = 1
+
+            self.consecutive_passes = 0
 
             move_record = {
                 "playerId": player_id,
                 "playerName": player["name"],
                 "placements": [
-                    {"row": row, "col": col, "letter": letter}
+                    {
+                        "row": row,
+                        "col": col,
+                        "letter": display_letter(letter),
+                        "blank": board_cell_is_blank(letter),
+                    }
                     for (row, col), letter in placement_map.items()
                 ],
                 "words": words,
                 "score": score,
+                "bingo": bingo,
                 "timestamp": time.time(),
             }
             self.move_history.append(move_record)
-
             self.last_move = move_record
             self.last_word_positions = self._select_primary_word_positions(
                 words, placement_map
             )
 
-            self._advance_turn()
+            went_out = not player["rack"] and not self.tile_bag
+            if went_out:
+                self._finalize_game_unlocked(
+                    reason="rack_empty",
+                    went_out_player_id=player_id,
+                )
+            else:
+                self._advance_turn()
 
             result = {
                 "ok": True,
                 "score": score,
+                "bingo": bingo,
                 "totalScore": player["score"],
                 "rack": list(player["rack"]),
                 "words": words,
                 "tileBagCount": len(self.tile_bag),
+                "gameOver": self.game_over,
+                "gameOverReason": self.game_over_reason,
+                "finalScores": self.final_scores,
             }
-        
+
         self.save_to_file()
         return result
+
+    def _ensure_player_turn_unlocked(self, player_id: str) -> Optional[Dict[str, object]]:
+        if not self.turn_order:
+            return None
+        self.turn_order = [pid for pid in self.turn_order if pid in self.players]
+        if not self.turn_order:
+            self.turn_order.append(player_id)
+            self.current_turn_index = 0
+        self.current_turn_index %= len(self.turn_order)
+        expected_player_id = self.turn_order[self.current_turn_index]
+        if player_id != expected_player_id:
+            current_name = self.players.get(expected_player_id, {}).get(
+                "name", "another player"
+            )
+            return {"ok": False, "error": f"It's {current_name}'s turn."}
+        return None
+
+    def _refill_rack_after_play(
+        self, player: Dict[str, object], *, reserve_for_universal: bool = False
+    ) -> None:
+        """Keep remaining tiles and draw only enough to reach RACK_SIZE."""
+        rack: List[str] = list(player.get("rack") or [])
+        existing_star = "*" if "*" in rack else None
+        letters = [t for t in rack if t != "*"]
+        reserved = 1 if (reserve_for_universal and not existing_star) else 0
+        capacity = RACK_SIZE - reserved
+
+        kept: List[str] = letters[:capacity]
+        if existing_star and len(kept) < RACK_SIZE:
+            kept.append("*")
+        needed = capacity - len(kept)
+        if needed > 0:
+            kept.extend(self._draw_tiles(min(needed, len(self.tile_bag))))
+        player["rack"] = kept[:RACK_SIZE]
+        player["universalTiles"] = 1 if "*" in player["rack"] else 0
+
+    def _should_award_universal(
+        self,
+        player: Dict[str, object],
+        old_meta_points: int,
+        new_meta_points: int,
+    ) -> bool:
+        if "*" in (player.get("rack") or []):
+            return False
+        if int(player.get("universalTiles", 0)) > 0:
+            return False
+        return (new_meta_points // 2) - (old_meta_points // 2) > 0
+
+    def exchange_tiles(
+        self, player_id: str, tiles: List[str]
+    ) -> Dict[str, object]:
+        """Exchange rack tiles for new ones (requires ≥7 tiles in the bag)."""
+        if not tiles:
+            return {"ok": False, "error": "Select at least one tile to exchange"}
+
+        normalized: List[str] = []
+        for tile in tiles:
+            letter = str(tile).upper()
+            if letter not in LETTER_VALUES:
+                return {"ok": False, "error": f"Unsupported tile '{tile}'"}
+            normalized.append(letter)
+
+        with self.lock:
+            if self.game_over:
+                return {"ok": False, "error": "Game is over"}
+            if player_id not in self.players:
+                return {"ok": False, "error": "Unknown player"}
+            if len(self.tile_bag) < MIN_BAG_FOR_EXCHANGE:
+                return {
+                    "ok": False,
+                    "error": f"Need at least {MIN_BAG_FOR_EXCHANGE} tiles in the bag to exchange",
+                }
+
+            turn_error = self._ensure_player_turn_unlocked(player_id)
+            if turn_error:
+                return turn_error
+
+            player = self.players[player_id]
+            rack_counter = Counter(player["rack"])
+            exchange_counter = Counter(normalized)
+            for letter, count in exchange_counter.items():
+                if rack_counter[letter] < count:
+                    return {"ok": False, "error": f"Tile '{letter}' not in rack"}
+
+            # Remove exchanged tiles from rack.
+            rack = list(player["rack"])
+            for letter in normalized:
+                rack.remove(letter)
+
+            # Draw replacements first, then return exchanged tiles (standard rule).
+            drawn = self._draw_tiles(len(normalized))
+            if len(drawn) < len(normalized):
+                # Put back what we drew and abort (shouldn't happen given bag check).
+                self.tile_bag.extend(drawn)
+                return {"ok": False, "error": "Not enough tiles in the bag"}
+
+            self.tile_bag.extend(normalized)
+            random.shuffle(self.tile_bag)
+            rack.extend(drawn)
+            player["rack"] = rack
+            if "*" not in player["rack"]:
+                player["universalTiles"] = 0
+
+            self.consecutive_passes = 0
+            pass_record = {
+                "playerId": player_id,
+                "playerName": player["name"],
+                "placements": [],
+                "words": [],
+                "score": 0,
+                "timestamp": time.time(),
+                "exchange": True,
+                "exchangeCount": len(normalized),
+            }
+            self.move_history.append(pass_record)
+            self.last_move = pass_record
+            self.last_word_positions = []
+            self._advance_turn()
+
+            result = {
+                "ok": True,
+                "message": f"Exchanged {len(normalized)} tile(s).",
+                "rack": list(player["rack"]),
+                "tileBagCount": len(self.tile_bag),
+            }
+
+        self.save_to_file()
+        return result
+
+    def _finalize_game_unlocked(
+        self,
+        reason: str,
+        went_out_player_id: Optional[str] = None,
+    ) -> None:
+        """Apply end-game leftover penalties/bonuses and mark the game finished."""
+        if self.game_over:
+            return
+
+        leftover_values: Dict[str, int] = {}
+        for pid, pdata in self.players.items():
+            total = sum(LETTER_VALUES.get(str(t).upper(), 0) for t in pdata.get("rack") or [])
+            leftover_values[pid] = total
+
+        adjustments: Dict[str, int] = {pid: 0 for pid in self.players}
+        if went_out_player_id and went_out_player_id in self.players:
+            bonus = sum(
+                value
+                for pid, value in leftover_values.items()
+                if pid != went_out_player_id
+            )
+            adjustments[went_out_player_id] = bonus
+            for pid, value in leftover_values.items():
+                if pid != went_out_player_id:
+                    adjustments[pid] = -value
+        else:
+            for pid, value in leftover_values.items():
+                adjustments[pid] = -value
+
+        standings = []
+        for pid, pdata in self.players.items():
+            before = int(pdata.get("score", 0))
+            after = before + adjustments.get(pid, 0)
+            pdata["score"] = after
+            standings.append(
+                {
+                    "playerId": pid,
+                    "name": pdata.get("name"),
+                    "score": after,
+                    "adjustment": adjustments.get(pid, 0),
+                    "leftoverValue": leftover_values.get(pid, 0),
+                    "rack": list(pdata.get("rack") or []),
+                }
+            )
+        standings.sort(key=lambda row: (-int(row["score"]), str(row["name"])))
+
+        self.game_over = True
+        self.game_over_reason = reason
+        self.final_scores = {
+            "standings": standings,
+            "wentOutPlayerId": went_out_player_id,
+            "reason": reason,
+        }
+        self.last_move = {
+            "playerId": went_out_player_id,
+            "playerName": self.players.get(went_out_player_id, {}).get("name")
+            if went_out_player_id
+            else None,
+            "placements": [],
+            "words": [],
+            "score": 0,
+            "timestamp": time.time(),
+            "gameOver": True,
+            "reason": reason,
+        }
+        self.move_history.append(self.last_move)
 
     def _touches_existing_tile(self, row: int, col: int) -> bool:
         for d_row, d_col in ((1, 0), (-1, 0), (0, 1), (0, -1)):
@@ -888,7 +1295,7 @@ class GameState:
                 if len(letters) == 1 and len(placement_map) > 1:
                     continue
 
-                word = "".join(letters)
+                word = "".join(display_letter(ch) or "" for ch in letters)
                 word_score = score_word_positions(
                     positions, board, placement_map, premium_layout
                 )
@@ -990,25 +1397,15 @@ class GameState:
     def pass_turn(self, player_id: str) -> Dict[str, object]:
         """Pass the turn to the next player."""
         with self.lock:
+            if self.game_over:
+                return {"ok": False, "error": "Game is over"}
             if player_id not in self.players:
                 return {"ok": False, "error": "Unknown player"}
 
-            # Check if it's the player's turn
-            if self.turn_order:
-                self.turn_order = [pid for pid in self.turn_order if pid in self.players]
-                if not self.turn_order:
-                    self.turn_order.append(player_id)
-                    self.current_turn_index = 0
-                self.current_turn_index %= len(self.turn_order)
-                expected_player_id = self.turn_order[self.current_turn_index]
-                if player_id != expected_player_id:
-                    current_name = self.players.get(expected_player_id, {}).get("name", "another player")
-                    return {
-                        "ok": False,
-                        "error": f"It's {current_name}'s turn.",
-                    }
+            turn_error = self._ensure_player_turn_unlocked(player_id)
+            if turn_error:
+                return turn_error
 
-            # Record the pass in move history
             player = self.players[player_id]
             pass_record = {
                 "playerId": player_id,
@@ -1017,18 +1414,36 @@ class GameState:
                 "words": [],
                 "score": 0,
                 "timestamp": time.time(),
-                "pass": True,  # Mark this as a pass turn
+                "pass": True,
             }
             self.move_history.append(pass_record)
+            self.last_move = pass_record
+            self.last_word_positions = []
 
-            # Advance to next player
-            self._advance_turn()
-
-            result = {
-                "ok": True,
-                "message": "Turn passed successfully",
-                "nextPlayerName": self.players.get(self.turn_order[self.current_turn_index], {}).get("name", "Unknown") if self.turn_order else None,
-            }
+            self.consecutive_passes += 1
+            pass_limit = max(1, len(self.players)) * PASS_ROUNDS_TO_END
+            if self.players and self.consecutive_passes >= pass_limit:
+                self._finalize_game_unlocked(reason="consecutive_passes")
+                result = {
+                    "ok": True,
+                    "message": "Turn passed — game over after consecutive passes.",
+                    "gameOver": True,
+                    "gameOverReason": self.game_over_reason,
+                    "finalScores": self.final_scores,
+                    "nextPlayerName": None,
+                }
+            else:
+                self._advance_turn()
+                next_name = None
+                if self.turn_order:
+                    next_id = self.turn_order[self.current_turn_index]
+                    next_name = self.players.get(next_id, {}).get("name", "Unknown")
+                result = {
+                    "ok": True,
+                    "message": "Turn passed successfully",
+                    "nextPlayerName": next_name,
+                    "gameOver": False,
+                }
 
         self.save_to_file()
         return result
@@ -1063,6 +1478,11 @@ class GameState:
             "current_turn_index": self.current_turn_index,
             "last_move": self.last_move,
             "last_word_positions": list(self.last_word_positions),
+            "host_player_id": self.host_player_id,
+            "consecutive_passes": self.consecutive_passes,
+            "game_over": self.game_over,
+            "game_over_reason": self.game_over_reason,
+            "final_scores": self.final_scores,
             "saved_at": time.time(),
         }
 
@@ -1102,6 +1522,35 @@ class GameState:
             self.current_turn_index = int(state_data.get("current_turn_index", 0))
             self.last_move = state_data.get("last_move")
             self.last_word_positions = state_data.get("last_word_positions", [])
+            self.host_player_id = state_data.get("host_player_id")
+            self.consecutive_passes = int(state_data.get("consecutive_passes", 0) or 0)
+            self.game_over = bool(state_data.get("game_over", False))
+            self.game_over_reason = state_data.get("game_over_reason")
+            self.final_scores = state_data.get("final_scores")
+            if not self.host_player_id and self.turn_order:
+                self.host_player_id = self.turn_order[0]
+            elif not self.host_player_id and self.players:
+                self.host_player_id = next(iter(self.players.keys()))
+            # Repair rack overflow / universal counters from older builds.
+            for pdata in self.players.values():
+                rack = list(pdata.get("rack") or [])
+                stars = [t for t in rack if t == "*"][:1]
+                letters = [t for t in rack if t != "*"]
+                if stars:
+                    # Prefer keeping the universal tile within the 7-slot rack.
+                    fixed = (letters[: RACK_SIZE - 1] + stars)[:RACK_SIZE]
+                else:
+                    fixed = letters[:RACK_SIZE]
+                pdata["rack"] = fixed
+                pdata["universalTiles"] = 1 if "*" in fixed else int(
+                    pdata.get("universalTiles", 0) or 0
+                )
+                if pdata["universalTiles"] and "*" not in fixed and len(fixed) < RACK_SIZE:
+                    fixed.append("*")
+                    pdata["rack"] = fixed
+                    pdata["universalTiles"] = 1
+                elif "*" not in fixed:
+                    pdata["universalTiles"] = 0
             self._normalize_loaded_state()
 
     def _has_archivable_content(self) -> bool:
@@ -1261,7 +1710,6 @@ class GameState:
                 row = int(placement["row"])
                 col = int(placement["col"])
                 letter = str(placement["letter"]).upper()
-                # For universal tiles, get the selected letter
                 selected_letter = str(placement.get("selectedLetter", letter)).upper()
             except (KeyError, TypeError, ValueError):
                 return {"ok": False, "error": "Invalid placement payload", "score": 0}
@@ -1269,14 +1717,16 @@ class GameState:
                 return {"ok": False, "error": f"Unsupported tile '{letter}'", "score": 0}
             if not (0 <= row < self.board_size and 0 <= col < self.board_size):
                 return {"ok": False, "error": "Placement out of bounds", "score": 0}
-            
-            # For universal tiles, use the selected letter for scoring preview
+
             if letter == "*":
                 if selected_letter in LETTER_VALUES and selected_letter != "*":
-                    normalized.append((row, col, selected_letter))
+                    normalized.append((row, col, selected_letter.lower()))
                 else:
-                    # If no letter selected yet, can't calculate score
-                    return {"ok": False, "error": "Universal tile needs a letter", "score": 0}
+                    return {
+                        "ok": False,
+                        "error": "Universal tile needs a letter",
+                        "score": 0,
+                    }
             else:
                 normalized.append((row, col, letter))
 
@@ -1289,47 +1739,94 @@ class GameState:
                 if (row, col) in placement_map:
                     return {"ok": False, "error": "Duplicate tile placement", "score": 0}
                 if self.board[row][col] is not None:
-                    return {"ok": False, "error": "Board position already occupied", "score": 0}
+                    return {
+                        "ok": False,
+                        "error": "Board position already occupied",
+                        "score": 0,
+                    }
                 placement_map[(row, col)] = letter
 
-            # Create temporary board with the placements
             temp_board = [row[:] for row in self.board]
             for (row, col), letter in placement_map.items():
                 temp_board[row][col] = letter
 
-            # Calculate score
             words, score = self._evaluate_words(temp_board, placement_map)
-            
+
             if score == 0 and placement_map:
                 premium_layout = build_premium_layout(self.board_size)
                 score = sum(
-                    score_word_positions([(row, col)], temp_board, placement_map, premium_layout)
+                    score_word_positions(
+                        [(row, col)], temp_board, placement_map, premium_layout
+                    )
                     for row, col in placement_map
                 )
 
-            # Find the position for the score badge (last tile in the word)
+            bingo = len(placement_map) == RACK_SIZE
+            if bingo:
+                score += BINGO_BONUS
+
+            # Soft dictionary preview (never blocks; just flags unknowns).
+            invalid_preview: List[str] = []
+            try:
+                invalid_preview = self._find_invalid_words(words)
+            except DictionaryLookupError:
+                invalid_preview = []
+
+            # Badge at the reading-order end of the primary (longest) word.
             badge_position = None
-            if placement_map:
+            if words:
+                primary = max(
+                    words,
+                    key=lambda entry: len(entry.get("positions") or []),
+                )
+                positions = list(primary.get("positions") or [])
+                if positions:
+                    rows = {int(p["row"]) for p in positions}
+                    if len(rows) == 1:
+                        end = max(positions, key=lambda p: int(p["col"]))
+                    else:
+                        end = max(
+                            positions,
+                            key=lambda p: (int(p["row"]), int(p["col"])),
+                        )
+                    badge_position = {
+                        "row": int(end["row"]),
+                        "col": int(end["col"]),
+                    }
+            if badge_position is None and placement_map:
                 positions = list(placement_map.keys())
                 if len(positions) > 1:
                     rows = {row for row, _col in positions}
-                    cols = {col for _row, col in positions}
-                    if len(rows) == 1:  # Horizontal word
+                    if len(rows) == 1:
                         max_col = max(col for _row, col in positions)
                         badge_position = {"row": positions[0][0], "col": max_col}
-                    else:  # Vertical word
+                    else:
                         max_row = max(row for row, _col in positions)
                         badge_position = {"row": max_row, "col": positions[0][1]}
                 else:
-                    # Single tile
-                    badge_position = {"row": positions[0][0], "col": positions[0][1]}
+                    badge_position = {
+                        "row": positions[0][0],
+                        "col": positions[0][1],
+                    }
 
             return {
                 "ok": True,
                 "score": score,
+                "bingo": bingo,
                 "words": words,
                 "badgePosition": badge_position,
+                "invalidWords": invalid_preview,
+                "dictionaryOk": not invalid_preview,
             }
+
+    @staticmethod
+    def delete_archive(archive_id: str) -> Dict[str, object]:
+        archive_id = _validate_archive_id(archive_id)
+        archive_path = ARCHIVES_DIR / f"{archive_id}.json"
+        if not archive_path.exists():
+            raise FileNotFoundError("Archive not found")
+        archive_path.unlink()
+        return {"ok": True, "archiveId": archive_id}
 
 
 GAME_STATE = _init_game_state()
@@ -1344,6 +1841,17 @@ class ScrabbleRequestHandler(BaseHTTPRequestHandler):
     """HTTP handler serving both the API and frontend assets."""
 
     server_version = "ScrabbleServer/1.0"
+
+    def _admin_token(self) -> Optional[str]:
+        return self.headers.get("X-Admin-Token") or self.headers.get("x-admin-token")
+
+    def _deny_unless_host(self, player_id: Optional[str]) -> bool:
+        """Return True if the request was rejected (response already sent)."""
+        error = GAME_STATE.require_host(player_id, self._admin_token())
+        if error:
+            self._send_json({"ok": False, "error": error}, status=HTTPStatus.FORBIDDEN)
+            return True
+        return False
 
     def do_GET(self) -> None:  # noqa: N802 - required name from BaseHTTPRequestHandler
         parsed = urlparse(self.path)
@@ -1427,6 +1935,23 @@ class ScrabbleRequestHandler(BaseHTTPRequestHandler):
             self._send_json(result, status=status)
             return
 
+        if parsed.path == "/exchange":
+            payload = self._read_json_body()
+            if payload is None:
+                return
+            player_id = payload.get("playerId")
+            tiles = payload.get("tiles", [])
+            if not isinstance(tiles, list):
+                self._send_json(
+                    {"ok": False, "error": "tiles must be a list"},
+                    status=HTTPStatus.BAD_REQUEST,
+                )
+                return
+            result = GAME_STATE.exchange_tiles(str(player_id), tiles)
+            status = HTTPStatus.OK if result.get("ok") else HTTPStatus.BAD_REQUEST
+            self._send_json(result, status=status)
+            return
+
         if parsed.path == "/preview":
             payload = self._read_json_body()
             if payload is None:
@@ -1457,7 +1982,11 @@ class ScrabbleRequestHandler(BaseHTTPRequestHandler):
 
         if parsed.path == "/reset":
             payload = self._read_json_body() if self.headers.get("Content-Length") else {}
-            board_size = payload.get("boardSize") if payload else None
+            payload = payload or {}
+            player_id = payload.get("playerId")
+            if self._deny_unless_host(str(player_id) if player_id else None):
+                return
+            board_size = payload.get("boardSize")
             try:
                 GAME_STATE.reset(board_size)
                 self._send_json({"ok": True})
@@ -1466,6 +1995,11 @@ class ScrabbleRequestHandler(BaseHTTPRequestHandler):
             return
 
         if parsed.path == "/clear-save":
+            payload = self._read_json_body() if self.headers.get("Content-Length") else {}
+            payload = payload or {}
+            player_id = payload.get("playerId")
+            if self._deny_unless_host(str(player_id) if player_id else None):
+                return
             GAME_STATE.clear_save_file()
             GAME_STATE.reset()
             self._send_json({"ok": True, "message": "Save file cleared and game reset"})
@@ -1473,19 +2007,22 @@ class ScrabbleRequestHandler(BaseHTTPRequestHandler):
 
         if parsed.path == "/archive":
             payload = self._read_json_body() if self.headers.get("Content-Length") else {}
+            payload = payload or {}
+            player_id = payload.get("playerId")
+            if self._deny_unless_host(str(player_id) if player_id else None):
+                return
             label = None
             board_size = None
-            if payload:
-                if payload.get("label"):
-                    label = str(payload.get("label"))
-                if payload.get("boardSize") is not None:
-                    board_size = payload.get("boardSize")
-                    if not isinstance(board_size, int):
-                        self._send_json(
-                            {"ok": False, "error": "boardSize must be an integer"},
-                            status=HTTPStatus.BAD_REQUEST,
-                        )
-                        return
+            if payload.get("label"):
+                label = str(payload.get("label"))
+            if payload.get("boardSize") is not None:
+                board_size = payload.get("boardSize")
+                if not isinstance(board_size, int):
+                    self._send_json(
+                        {"ok": False, "error": "boardSize must be an integer"},
+                        status=HTTPStatus.BAD_REQUEST,
+                    )
+                    return
             try:
                 result = GAME_STATE.archive_and_reset(label=label, board_size=board_size)
             except ValueError as exc:
@@ -1494,9 +2031,40 @@ class ScrabbleRequestHandler(BaseHTTPRequestHandler):
             self._send_json(result)
             return
 
+        if parsed.path == "/archive/delete":
+            payload = self._read_json_body()
+            if payload is None:
+                return
+            player_id = payload.get("playerId")
+            if self._deny_unless_host(str(player_id) if player_id else None):
+                return
+            archive_id = payload.get("archiveId")
+            if not archive_id:
+                self._send_json(
+                    {"ok": False, "error": "archiveId is required"},
+                    status=HTTPStatus.BAD_REQUEST,
+                )
+                return
+            try:
+                result = GameState.delete_archive(str(archive_id))
+            except ValueError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+                return
+            except FileNotFoundError:
+                self._send_json(
+                    {"ok": False, "error": "Saved game not found"},
+                    status=HTTPStatus.NOT_FOUND,
+                )
+                return
+            self._send_json(result)
+            return
+
         if parsed.path == "/restore":
             payload = self._read_json_body()
             if payload is None:
+                return
+            player_id = payload.get("playerId")
+            if self._deny_unless_host(str(player_id) if player_id else None):
                 return
             archive_id = payload.get("archiveId")
             if not archive_id:

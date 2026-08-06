@@ -24,6 +24,30 @@
   --chrome-shadow-lg: 0 24px 48px rgba(15, 28, 22, 0.22);
   --chrome-font: "DM Sans", "Segoe UI", system-ui, sans-serif;
   --chrome-font-display: "Fraunces", Georgia, "Times New Roman", serif;
+  --theme-transition-duration: 0.4s;
+  --theme-transition-ease: cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+html[data-theme="dark"] {
+  color-scheme: dark;
+  --chrome-bg: #0f1412;
+  --chrome-bg-accent: #0a0e0c;
+  --chrome-surface: #1a2220;
+  --chrome-surface-elevated: #222c28;
+  --chrome-ink: #e8f0eb;
+  --chrome-ink-soft: #b7c7be;
+  --chrome-muted: #8a9b92;
+  --chrome-header: linear-gradient(165deg, #0c1612 0%, #060a08 55%, #0a1210 100%);
+  --chrome-gold: #e0b85c;
+  --chrome-gold-soft: #f5e6b8;
+  --chrome-green: #3d8f6a;
+  --chrome-green-deep: #7dcea0;
+  --chrome-green-glow: rgba(61, 143, 106, 0.4);
+  --chrome-border: rgba(232, 240, 235, 0.1);
+  --chrome-border-strong: rgba(232, 240, 235, 0.18);
+  --chrome-shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.35);
+  --chrome-shadow: 0 10px 32px rgba(0, 0, 0, 0.45), 0 2px 6px rgba(0, 0, 0, 0.3);
+  --chrome-shadow-lg: 0 24px 48px rgba(0, 0, 0, 0.55);
 }
 
 body {
@@ -77,10 +101,71 @@ body {
   flex-shrink: 0;
 }
 
+.header-left {
+  gap: 0.4rem;
+}
+
 .header-right {
   gap: 0.5rem;
   flex-wrap: wrap;
   justify-content: flex-end;
+}
+
+/* Theme toggle */
+.theme-toggle-btn {
+  width: 2.35rem;
+  height: 2.35rem;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #f4f7f5;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  flex-shrink: 0;
+  transition:
+    background var(--theme-transition-duration) var(--theme-transition-ease),
+    border-color var(--theme-transition-duration) var(--theme-transition-ease),
+    color var(--theme-transition-duration) var(--theme-transition-ease),
+    transform 0.15s ease;
+}
+
+.theme-toggle-btn:hover {
+  background: rgba(255, 255, 255, 0.16);
+  border-color: rgba(212, 168, 75, 0.45);
+}
+
+.theme-toggle-btn:active {
+  transform: scale(0.96);
+}
+
+.theme-toggle-btn svg {
+  width: 1.15rem;
+  height: 1.15rem;
+}
+
+.theme-toggle-btn .theme-icon-sun {
+  display: none;
+}
+
+html[data-theme="dark"] .theme-toggle-btn .theme-icon-moon {
+  display: none;
+}
+
+html[data-theme="dark"] .theme-toggle-btn .theme-icon-sun {
+  display: block;
+}
+
+html[data-theme="light"] .theme-toggle-btn .theme-icon-moon,
+:root:not([data-theme]) .theme-toggle-btn .theme-icon-moon {
+  display: block;
+}
+
+html[data-theme="light"] .theme-toggle-btn .theme-icon-sun,
+:root:not([data-theme]) .theme-toggle-btn .theme-icon-sun {
+  display: none;
 }
 
 .player-meta {
@@ -937,5 +1022,373 @@ button:not(.action-btn):not(.grid-size-btn):not(.dropdown-item):not(.letter-pick
   .grid-size-btn:hover,
   #start-game-btn:hover {
     transform: none;
+  }
+}
+
+/* —— Dark mode surface tweaks (chrome) —— */
+html[data-theme="dark"] body {
+  background:
+    radial-gradient(ellipse 120% 80% at 0% -20%, rgba(212, 168, 75, 0.08), transparent 50%),
+    radial-gradient(ellipse 90% 60% at 100% 0%, rgba(45, 106, 79, 0.12), transparent 45%),
+    linear-gradient(180deg, var(--chrome-bg) 0%, var(--chrome-bg-accent) 100%);
+}
+
+html[data-theme="dark"] .panel {
+  background: var(--chrome-surface);
+  color: var(--chrome-ink);
+}
+
+html[data-theme="dark"] .status-message.error {
+  color: #fca5a5;
+  background: rgba(127, 29, 29, 0.35);
+  border-color: rgba(248, 113, 113, 0.35);
+}
+
+html[data-theme="dark"] .status-message.success {
+  color: #86efac;
+  background: rgba(20, 83, 45, 0.35);
+  border-color: rgba(74, 222, 128, 0.3);
+}
+
+html[data-theme="dark"] .preview-warning {
+  color: #fcd34d;
+  background: rgba(120, 53, 15, 0.4);
+}
+
+html[data-theme="dark"] .overlay-card,
+html[data-theme="dark"] .letter-picker-modal {
+  background: var(--chrome-surface-elevated);
+  color: var(--chrome-ink);
+}
+
+html[data-theme="dark"] .overlay-card input,
+html[data-theme="dark"] .letter-picker-cancel {
+  background: #121916;
+  color: var(--chrome-ink);
+  border-color: var(--chrome-border-strong);
+}
+
+html[data-theme="dark"] .grid-size-btn {
+  background: #151c19;
+  color: var(--chrome-ink);
+  border-color: var(--chrome-border-strong);
+}
+
+html[data-theme="dark"] .grid-size-btn:hover {
+  background: #1c2622;
+}
+
+html[data-theme="dark"] .dropdown-menu {
+  background: var(--chrome-surface-elevated);
+  color: var(--chrome-ink);
+  border-color: var(--chrome-border-strong);
+}
+
+html[data-theme="dark"] .dropdown-item {
+  background: transparent;
+  color: var(--chrome-ink);
+  border-bottom-color: var(--chrome-border);
+}
+
+html[data-theme="dark"] .dropdown-item:hover {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+html[data-theme="dark"] .warning-item:hover {
+  background: rgba(234, 88, 12, 0.18);
+}
+
+html[data-theme="dark"] .danger-item:hover {
+  background: rgba(220, 38, 38, 0.2);
+}
+
+/* —— Dark mode: rack dock + action buttons —— */
+html[data-theme="dark"] .rack-wrapper {
+  background:
+    linear-gradient(165deg, rgba(212, 168, 75, 0.06) 0%, transparent 42%),
+    linear-gradient(180deg, #1e2824 0%, #151c19 55%, #111714 100%);
+  border: 1px solid rgba(212, 168, 75, 0.18);
+  box-shadow:
+    0 12px 32px rgba(0, 0, 0, 0.45),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+html[data-theme="dark"] .rack {
+  background:
+    radial-gradient(ellipse 110% 70% at 50% -15%, rgba(255, 255, 255, 0.05), transparent 58%),
+    repeating-linear-gradient(
+      90deg,
+      rgba(255, 255, 255, 0.03) 0 1px,
+      transparent 1px 14px
+    ),
+    linear-gradient(180deg, #2a241c 0%, #1f1a14 52%, #181410 100%);
+  border: 1px solid rgba(212, 168, 75, 0.16);
+  box-shadow:
+    inset 0 3px 14px rgba(0, 0, 0, 0.45),
+    inset 0 1px 0 rgba(255, 255, 255, 0.05),
+    0 1px 0 rgba(255, 255, 255, 0.03);
+}
+
+html[data-theme="dark"] .rack-actions .action-btn,
+html[data-theme="dark"] .rack-actions-secondary .action-btn {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    0 2px 8px rgba(0, 0, 0, 0.35);
+}
+
+/* Submit */
+html[data-theme="dark"] .rack-actions .action-btn.primary-btn,
+html[data-theme="dark"] .primary-btn {
+  background: linear-gradient(180deg, #3d9b6e 0%, #2d6a4f 48%, #1b4332 100%);
+  color: #f0fdf4;
+  border: 1px solid rgba(167, 243, 208, 0.22);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    0 4px 16px rgba(45, 106, 79, 0.4);
+}
+
+html[data-theme="dark"] .rack-actions .action-btn.primary-btn:hover,
+html[data-theme="dark"] .primary-btn:hover {
+  background: linear-gradient(180deg, #52b788 0%, #3d9b6e 50%, #2d6a4f 100%);
+  border-color: rgba(167, 243, 208, 0.35);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.18),
+    0 6px 20px rgba(45, 106, 79, 0.5);
+}
+
+html[data-theme="dark"] .rack-actions .action-btn.primary-btn:disabled,
+html[data-theme="dark"] .primary-btn:disabled {
+  background: linear-gradient(180deg, #2a3d34 0%, #1e2c26 100%);
+  color: rgba(240, 253, 244, 0.4);
+  border-color: rgba(255, 255, 255, 0.06);
+  box-shadow: none;
+}
+
+/* Clear */
+html[data-theme="dark"] .secondary-btn,
+html[data-theme="dark"] .rack-actions .action-btn.secondary-btn {
+  background: linear-gradient(180deg, #2a3330 0%, #1f2724 100%);
+  color: #d5e0da;
+  border: 1px solid rgba(232, 240, 235, 0.12);
+}
+
+html[data-theme="dark"] .secondary-btn:hover,
+html[data-theme="dark"] .rack-actions .action-btn.secondary-btn:hover {
+  background: linear-gradient(180deg, #343f3b 0%, #2a3330 100%);
+  color: #f0f5f2;
+  border-color: rgba(212, 168, 75, 0.3);
+}
+
+html[data-theme="dark"] .secondary-btn:disabled,
+html[data-theme="dark"] .rack-actions .action-btn.secondary-btn:disabled {
+  background: #1a211e;
+  color: rgba(213, 224, 218, 0.35);
+  border-color: rgba(255, 255, 255, 0.05);
+}
+
+/* Shuffle — muted slate, not neon purple */
+html[data-theme="dark"] .shuffle-btn,
+html[data-theme="dark"] .rack-actions .action-btn.shuffle-btn {
+  background: linear-gradient(180deg, #2c3640 0%, #1e2730 100%);
+  color: #c8d5e4;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+}
+
+html[data-theme="dark"] .shuffle-btn:hover,
+html[data-theme="dark"] .rack-actions .action-btn.shuffle-btn:hover {
+  background: linear-gradient(180deg, #384654 0%, #2c3640 100%);
+  color: #e8eef5;
+  border-color: rgba(148, 163, 184, 0.4);
+}
+
+html[data-theme="dark"] .shuffle-btn:disabled,
+html[data-theme="dark"] .rack-actions .action-btn.shuffle-btn:disabled,
+html[data-theme="dark"] .shuffle-btn.disabled {
+  background: #1a2128;
+  color: rgba(200, 213, 228, 0.35);
+  border-color: rgba(255, 255, 255, 0.05);
+  opacity: 1;
+}
+
+/* Pass */
+html[data-theme="dark"] .pass-btn,
+html[data-theme="dark"] .rack-actions-secondary .pass-btn {
+  background: linear-gradient(180deg, #3a3028 0%, #2a221c 100%);
+  color: #f0dcc8;
+  border: 1px solid rgba(212, 168, 75, 0.28);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.05),
+    0 2px 8px rgba(0, 0, 0, 0.3);
+}
+
+html[data-theme="dark"] .pass-btn:hover,
+html[data-theme="dark"] .rack-actions-secondary .pass-btn:hover {
+  background: linear-gradient(180deg, #4a3c30 0%, #3a3028 100%);
+  color: #f8e8d0;
+  border-color: rgba(212, 168, 75, 0.45);
+}
+
+html[data-theme="dark"] .pass-btn:disabled,
+html[data-theme="dark"] .pass-btn.disabled {
+  background: #221c18;
+  color: rgba(240, 220, 200, 0.35);
+  border-color: rgba(255, 255, 255, 0.05);
+  opacity: 1;
+}
+
+/* Exchange */
+html[data-theme="dark"] .exchange-btn,
+html[data-theme="dark"] .rack-actions-secondary .exchange-btn {
+  background: linear-gradient(180deg, #243530 0%, #1a2824 100%);
+  color: #b8e0ce;
+  border: 1px solid rgba(45, 106, 79, 0.4);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.05),
+    0 2px 8px rgba(0, 0, 0, 0.3);
+}
+
+html[data-theme="dark"] .exchange-btn:hover,
+html[data-theme="dark"] .rack-actions-secondary .exchange-btn:hover {
+  background: linear-gradient(180deg, #2d443c 0%, #243530 100%);
+  color: #d4f0e2;
+  border-color: rgba(82, 183, 136, 0.45);
+}
+
+html[data-theme="dark"] .exchange-btn.active {
+  background: linear-gradient(180deg, #1e4d3a 0%, #163528 100%);
+  color: #ecfdf5;
+  border-color: rgba(110, 231, 183, 0.45);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.1),
+    0 0 0 1px rgba(52, 211, 153, 0.15),
+    0 4px 14px rgba(16, 185, 129, 0.2);
+}
+
+html[data-theme="dark"] .exchange-btn:disabled {
+  background: #1a211e;
+  color: rgba(184, 224, 206, 0.35);
+  border-color: rgba(255, 255, 255, 0.05);
+}
+
+html[data-theme="dark"] .exchange-bar {
+  background: linear-gradient(180deg, rgba(45, 106, 79, 0.18) 0%, rgba(27, 67, 50, 0.22) 100%);
+  border: 1px solid rgba(82, 183, 136, 0.28);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+
+html[data-theme="dark"] .exchange-hint {
+  color: #b7c7be;
+}
+
+html[data-theme="dark"] .rack.disabled {
+  opacity: 0.55;
+}
+
+html[data-theme="dark"] .play-dock .rack-wrapper {
+  border-color: rgba(212, 168, 75, 0.16);
+}
+
+/* Beat global button:disabled greys on the dock */
+html[data-theme="dark"] .rack-wrapper button:disabled,
+html[data-theme="dark"] .rack-wrapper button:disabled:hover {
+  opacity: 1;
+  cursor: not-allowed;
+  transform: none;
+}
+
+html[data-theme="dark"] .tile.exchange-selected {
+  outline-color: #6ee7b7;
+  box-shadow: 0 0 0 2px rgba(110, 231, 183, 0.25);
+}
+
+html[data-theme="dark"] .lobby-player-pill {
+  background: rgba(59, 130, 246, 0.18);
+  color: #bfdbfe;
+  border-color: rgba(96, 165, 250, 0.35);
+}
+
+html[data-theme="dark"] .lobby-player-pill.in-progress {
+  background: rgba(34, 197, 94, 0.15);
+  color: #bbf7d0;
+  border-color: rgba(74, 222, 128, 0.35);
+}
+
+html[data-theme="dark"] .invalid-word-toast-inner {
+  background: linear-gradient(165deg, #2a1614 0%, #3b1c18 100%);
+  border-color: rgba(248, 113, 113, 0.4);
+  color: #fecaca;
+}
+
+html[data-theme="dark"] .invalid-word-toast-tail {
+  background: #3b1c18;
+  border-color: rgba(248, 113, 113, 0.35);
+}
+
+html[data-theme="dark"] .turn-toast {
+  background: #e8f0eb;
+  color: #0f1412;
+}
+
+html[data-theme="dark"] .meta-help-btn {
+  background: rgba(0, 0, 0, 0.25);
+  border-color: rgba(255, 255, 255, 0.2);
+  color: #f4f7f5;
+}
+
+html[data-theme="dark"] .archives-host-note,
+html[data-theme="dark"] .legend-meta-note,
+html[data-theme="dark"] .archives-subtitle,
+html[data-theme="dark"] .grid-size-subtitle {
+  color: var(--chrome-muted);
+}
+
+/* Smooth theme transitions (fallback when View Transitions unavailable) */
+html.theme-animating,
+html.theme-animating body,
+html.theme-animating .app-shell,
+html.theme-animating .top-bar,
+html.theme-animating .panel,
+html.theme-animating .rack-wrapper,
+html.theme-animating .overlay-card,
+html.theme-animating .dropdown-menu,
+html.theme-animating .dropdown-item,
+html.theme-animating .action-btn,
+html.theme-animating .primary-btn,
+html.theme-animating .secondary-btn,
+html.theme-animating .board,
+html.theme-animating .cell,
+html.theme-animating .tile,
+html.theme-animating .status-message,
+html.theme-animating .score-item,
+html.theme-animating .moves-list li,
+html.theme-animating .grid-size-btn,
+html.theme-animating .letter-picker-modal,
+html.theme-animating .theme-toggle-btn {
+  transition:
+    background-color var(--theme-transition-duration) var(--theme-transition-ease),
+    background var(--theme-transition-duration) var(--theme-transition-ease),
+    color var(--theme-transition-duration) var(--theme-transition-ease),
+    border-color var(--theme-transition-duration) var(--theme-transition-ease),
+    box-shadow var(--theme-transition-duration) var(--theme-transition-ease),
+    fill var(--theme-transition-duration) var(--theme-transition-ease),
+    stroke var(--theme-transition-duration) var(--theme-transition-ease) !important;
+}
+
+/* View Transitions API — cross-fade the whole UI */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 0.4s;
+  animation-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html.theme-animating,
+  html.theme-animating * {
+    transition-duration: 0.001ms !important;
+  }
+
+  ::view-transition-old(root),
+  ::view-transition-new(root) {
+    animation-duration: 0.001ms !important;
   }
 }

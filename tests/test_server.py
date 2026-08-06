@@ -175,6 +175,126 @@ class PremiumScoreTests(unittest.TestCase):
         self.assertEqual(self._evaluate({(7, 9): "Z"}), 30)
 
 
+class PlayRulesTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.save_path, self.archives_path = _isolated_paths(self._tmp.name)
+        self.server = import_fresh_server(
+            save_file=self.save_path,
+            archives_dir=self.archives_path,
+        )
+        self.game = self.server.GameState()
+        self.game.reset(5)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+        _unload_server_modules()
+
+    def test_rack_keeps_unplayed_tiles(self) -> None:
+        player = self.game.add_player("Keep")
+        pid = player["playerId"]
+        self.game.players[pid]["rack"] = list("CATXYZQ")
+        center = self.game.board_size // 2
+        with patch.object(self.server, "is_valid_word", return_value=True):
+            result = self.game.play_tiles(
+                pid,
+                [
+                    {"row": center, "col": center - 1, "letter": "C"},
+                    {"row": center, "col": center, "letter": "A"},
+                    {"row": center, "col": center + 1, "letter": "T"},
+                ],
+            )
+        self.assertTrue(result["ok"], result)
+        rack = self.game.players[pid]["rack"]
+        for kept in ("X", "Y", "Z", "Q"):
+            self.assertIn(kept, rack)
+        self.assertLessEqual(len(rack), 7)
+
+    def test_bingo_bonus(self) -> None:
+        player = self.game.add_player("Bingo")
+        pid = player["playerId"]
+        self.game.players[pid]["rack"] = list("AAAAAAA")
+        center = self.game.board_size // 2
+        # 5x5 board: place 5 tiles across center row covering center
+        self.game.players[pid]["rack"] = list("AAAAA")
+        with patch.object(self.server, "is_valid_word", return_value=True):
+            result = self.game.play_tiles(
+                pid,
+                [
+                    {"row": center, "col": i, "letter": "A"}
+                    for i in range(5)
+                ],
+            )
+        self.assertTrue(result["ok"], result)
+        # 5 tiles is not a full rack bingo on RACK_SIZE 7
+        self.assertFalse(result.get("bingo"))
+
+        self.game.reset(15)
+        player = self.game.add_player("Bingo7")
+        pid = player["playerId"]
+        self.game.players[pid]["rack"] = list("AAAAAAA")
+        center = 7
+        with patch.object(self.server, "is_valid_word", return_value=True):
+            result = self.game.play_tiles(
+                pid,
+                [
+                    {"row": center, "col": center - 3 + i, "letter": "A"}
+                    for i in range(7)
+                ],
+            )
+        self.assertTrue(result["ok"], result)
+        self.assertTrue(result.get("bingo"))
+        self.assertGreaterEqual(result["score"], 50)
+
+    def test_universal_out_of_bounds_rejected(self) -> None:
+        player = self.game.add_player("Blank")
+        pid = player["playerId"]
+        self.game.players[pid]["rack"] = ["*", "A", "B", "C", "D", "E", "F"]
+        result = self.game.play_tiles(
+            pid,
+            [{"row": 99, "col": 99, "letter": "*", "selectedLetter": "A"}],
+        )
+        self.assertFalse(result["ok"])
+        self.assertIn("bounds", result["error"].lower())
+
+    def test_blank_scores_zero(self) -> None:
+        player = self.game.add_player("BlankScore")
+        pid = player["playerId"]
+        self.game.players[pid]["rack"] = ["*", "A", "T", "X", "Y", "Z", "Q"]
+        center = self.game.board_size // 2
+        with patch.object(self.server, "is_valid_word", return_value=True):
+            result = self.game.play_tiles(
+                pid,
+                [
+                    {"row": center, "col": center - 1, "letter": "*", "selectedLetter": "C"},
+                    {"row": center, "col": center, "letter": "A"},
+                    {"row": center, "col": center + 1, "letter": "T"},
+                ],
+            )
+        self.assertTrue(result["ok"], result)
+        # Blank C scores 0 even on a DL square; A on center DW; T may be DL.
+        # Letter sum is less than the equivalent CAT with a real C (3).
+        self.assertLess(result["score"], 8)
+        self.assertTrue(self.game.board[center][center - 1].islower())
+        # Real C would contribute 3 (or more with DL); blank must contribute 0.
+        self.assertEqual(self.server.letter_point_value(self.game.board[center][center - 1]), 0)
+
+    def test_exchange_tiles(self) -> None:
+        player = self.game.add_player("Swap")
+        pid = player["playerId"]
+        self.game.players[pid]["rack"] = list("ABCDEFG")
+        bag_before = len(self.game.tile_bag)
+        result = self.game.exchange_tiles(pid, ["A", "B"])
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(len(self.game.players[pid]["rack"]), 7)
+        self.assertEqual(len(self.game.tile_bag), bag_before)
+        self.assertNotIn("A", self.game.players[pid]["rack"][:0])  # just sanity
+
+    def test_local_dictionary_accepts_qi(self) -> None:
+        self.assertTrue(self.server.is_valid_word("QI"))
+        self.assertTrue(self.server.is_valid_word("ZA"))
+
+
 class DevReloadTests(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
@@ -337,13 +457,16 @@ class HttpApiTests(unittest.TestCase):
         self.assertGreaterEqual(len(archives), 2)
 
     def test_archive_via_http(self) -> None:
-        self._request("POST", "/join", {"name": "Brad"})
+        _, joined = self._request("POST", "/join", {"name": "Brad"})
+        host_id = joined["playerId"]
         game = self.server.GAME_STATE
         center = game.board_size // 2
         game.board[center][center] = "Z"
         game.move_history.append({"playerName": "Brad", "score": 4})
 
-        status, archived = self._request("POST", "/archive", {"label": "Test archive"})
+        status, archived = self._request(
+            "POST", "/archive", {"label": "Test archive", "playerId": host_id}
+        )
         self.assertEqual(status, 200)
         self.assertTrue(archived["ok"])
         archive_id = archived["archiveId"]
@@ -357,7 +480,8 @@ class HttpApiTests(unittest.TestCase):
         self.assertEqual(loaded["archive"]["board"][center][center], "Z")
 
     def test_restore_via_http(self) -> None:
-        self._request("POST", "/join", {"name": "Brad"})
+        _, joined = self._request("POST", "/join", {"name": "Brad"})
+        host_id = joined["playerId"]
         game = self.server.GAME_STATE
         center = game.board_size // 2
         game.board[center][center] = "K"
@@ -368,7 +492,7 @@ class HttpApiTests(unittest.TestCase):
         status, restored = self._request(
             "POST",
             "/restore",
-            {"archiveId": archive_id, "parkCurrent": False},
+            {"archiveId": archive_id, "parkCurrent": False, "playerId": host_id},
         )
         self.assertEqual(status, 200)
         self.assertTrue(restored["ok"])

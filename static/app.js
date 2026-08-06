@@ -5,6 +5,7 @@ const STORAGE_KEYS = {
   playerName: 'scrabblePlayerName',
   boardSize: 'scrabbleBoardSize',
   dragMagnifier: 'scrabbleDragMagnifier',
+  theme: 'scrabbleTheme',
 };
 const TOUCH_SNAP_DISTANCE = 3.5;
 const MIN_DRAG_DISTANCE = 8; // CSS px; raised to better tolerate finger jitter on taps
@@ -12,8 +13,9 @@ const TOUCH_EDGE_AUTOSCROLL_PX = 60; // distance from viewport edge that trigger
 const TOUCH_EDGE_AUTOSCROLL_SPEED = 18; // px per animation frame at the edge
 const TOUCH_MAGNIFIER_SIZE_PX = 200;
 const TOUCH_MAGNIFIER_FINGER_GAP_PX = 20; // space between finger and lens right edge
-const TOUCH_DRAG_TILE_GAP_PX = 56; // space between finger and dragged tile right edge
-const TOUCH_DRAG_TILE_OFFSET_Y_PX = 28; // lift tile above finger center
+// Floating tile sits above the finger (not to the left) so edge cells stay reachable.
+const TOUCH_DRAG_TILE_GAP_PX = 40; // space between finger tip and bottom edge of floating tile
+const TOUCH_DRAG_TILE_OFFSET_Y_PX = 0; // extra lift above the gap (kept for tuning)
 const TOUCH_MAGNIFIER_ZOOM_MIN = 2.5;
 const TOUCH_MAGNIFIER_ZOOM_MAX = 4;
 const TOUCH_BOARD_PROXIMITY_PX = 48; // show lens when finger is near the board
@@ -167,6 +169,10 @@ const submitMoveBtn = document.getElementById('submit-move');
 const clearMoveBtn = document.getElementById('clear-move');
 const shuffleRackBtn = document.getElementById('shuffle-rack');
 const passTurnBtn = document.getElementById('pass-turn');
+const exchangeTilesBtn = document.getElementById('exchange-tiles');
+const exchangeBarEl = document.getElementById('exchange-bar');
+const exchangeConfirmBtn = document.getElementById('exchange-confirm');
+const exchangeCancelBtn = document.getElementById('exchange-cancel');
 const archiveGameBtn = document.getElementById('archive-game');
 const viewArchivesBtn = document.getElementById('view-archives');
 const archivesOverlayEl = document.getElementById('archives-overlay');
@@ -189,6 +195,15 @@ const joinErrorEl = document.getElementById('join-error');
 const invalidWordToastEl = document.getElementById('invalid-word-toast');
 const invalidWordToastWordsEl = document.getElementById('invalid-word-toast-words');
 const appShellEl = document.querySelector('.app-shell');
+const gameOverOverlayEl = document.getElementById('game-over-overlay');
+const gameOverReasonEl = document.getElementById('game-over-reason');
+const gameOverStandingsEl = document.getElementById('game-over-standings');
+const gameOverCloseBtn = document.getElementById('game-over-close');
+const gameOverNewBtn = document.getElementById('game-over-new');
+const turnToastEl = document.getElementById('turn-toast');
+const previewWarningEl = document.getElementById('preview-warning');
+const metaHelpBtn = document.getElementById('meta-help-btn');
+const themeToggleBtn = document.getElementById('theme-toggle');
 
 let invalidWordToastTimer = null;
 let invalidWordToastHideTimer = null;
@@ -227,6 +242,18 @@ let previewScoreData = null;
 let shuffledRack = null; // Stores the player's custom shuffled rack order
 let universalTileSelections = {}; // Maps cellKey to selected letter for universal tiles
 let pendingUniversalTile = null; // {row, col, tileIndex} - Waiting for letter selection
+let exchangeMode = false;
+let exchangeSelectedIndices = new Set();
+let lastKnownTurnPlayerId = null;
+let lastGameOverShown = false;
+let youAreHost = false;
+const PREMIUM_LABELS = {
+  tw: 'TW',
+  dw: 'DW',
+  tl: 'TL',
+  dl: 'DL',
+  center: '★',
+};
 function initLetterPicker() {
   // Create letter buttons A-Z
   const letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('');
@@ -276,7 +303,87 @@ function handleLetterSelection(letter) {
   fetchPreviewScore();
 }
 
+function getPreferredTheme() {
+  const stored = localStorage.getItem(STORAGE_KEYS.theme);
+  if (stored === 'dark' || stored === 'light') {
+    return stored;
+  }
+  if (
+    typeof window !== 'undefined' &&
+    window.matchMedia &&
+    window.matchMedia('(prefers-color-scheme: dark)').matches
+  ) {
+    return 'dark';
+  }
+  return 'light';
+}
+
+function syncThemeToggleUi(theme) {
+  const dark = theme === 'dark';
+  document.documentElement.setAttribute('data-theme', theme);
+  document.documentElement.style.colorScheme = theme;
+  if (themeToggleBtn) {
+    themeToggleBtn.setAttribute(
+      'aria-label',
+      dark ? 'Switch to light mode' : 'Switch to dark mode',
+    );
+    themeToggleBtn.setAttribute(
+      'title',
+      dark ? 'Switch to light mode' : 'Switch to dark mode',
+    );
+    themeToggleBtn.setAttribute('aria-pressed', dark ? 'true' : 'false');
+  }
+}
+
+function setTheme(theme, { animate = false } = {}) {
+  const next = theme === 'dark' ? 'dark' : 'light';
+  localStorage.setItem(STORAGE_KEYS.theme, next);
+
+  const apply = () => syncThemeToggleUi(next);
+
+  if (
+    animate &&
+    typeof document.startViewTransition === 'function' &&
+    !window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  ) {
+    document.documentElement.classList.add('theme-animating');
+    const transition = document.startViewTransition(apply);
+    transition.finished.finally(() => {
+      document.documentElement.classList.remove('theme-animating');
+    });
+    return;
+  }
+
+  // Fallback: CSS variable transitions on colors/backgrounds
+  document.documentElement.classList.add('theme-animating');
+  apply();
+  window.setTimeout(() => {
+    document.documentElement.classList.remove('theme-animating');
+  }, 420);
+}
+
+function initTheme() {
+  syncThemeToggleUi(getPreferredTheme());
+  if (window.matchMedia) {
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = () => {
+      // Only follow OS when the user has not chosen explicitly.
+      const stored = localStorage.getItem(STORAGE_KEYS.theme);
+      if (stored === 'dark' || stored === 'light') {
+        return;
+      }
+      setTheme(mq.matches ? 'dark' : 'light', { animate: true });
+    };
+    if (typeof mq.addEventListener === 'function') {
+      mq.addEventListener('change', onChange);
+    } else if (typeof mq.addListener === 'function') {
+      mq.addListener(onChange);
+    }
+  }
+}
+
 function init() {
+  initTheme();
   initLetterPicker();
   ensureInvalidWordToastHost();
   attachEventHandlers();
@@ -367,6 +474,50 @@ function attachEventHandlers() {
     await passTurn();
   });
 
+  if (exchangeTilesBtn) {
+    exchangeTilesBtn.addEventListener('click', () => {
+      if (!canPlayThisTurn) {
+        updateStatus('Wait for your turn before exchanging.', true);
+        return;
+      }
+      if (lastState && lastState.canExchange === false) {
+        updateStatus('Need at least 7 tiles in the bag to exchange.', true);
+        return;
+      }
+      enterExchangeMode();
+    });
+  }
+  if (exchangeConfirmBtn) {
+    exchangeConfirmBtn.addEventListener('click', () => confirmExchange());
+  }
+  if (exchangeCancelBtn) {
+    exchangeCancelBtn.addEventListener('click', () => exitExchangeMode());
+  }
+  if (metaHelpBtn) {
+    metaHelpBtn.addEventListener('click', () => {
+      updateStatus(
+        'Meta points: +1 per 8 points you score. Every 2 meta points grants one universal blank (★, 0 points, any letter). Max one blank at a time. Bingo: +50 for using all 7 tiles.',
+        false,
+      );
+    });
+  }
+
+  if (themeToggleBtn) {
+    themeToggleBtn.addEventListener('click', () => {
+      const next = getPreferredTheme() === 'dark' ? 'light' : 'dark';
+      setTheme(next, { animate: true });
+    });
+  }
+  if (gameOverCloseBtn) {
+    gameOverCloseBtn.addEventListener('click', () => hideGameOverOverlay());
+  }
+  if (gameOverNewBtn) {
+    gameOverNewBtn.addEventListener('click', async () => {
+      hideGameOverOverlay();
+      await archiveAndNewGame();
+    });
+  }
+
   // Dropdown menu toggle
   dangerMenuBtn.addEventListener('click', (event) => {
     event.stopPropagation();
@@ -420,19 +571,33 @@ function attachEventHandlers() {
     if (!confirm('Reset the game? This will start a new game from scratch.')) {
       return;
     }
-    await fetch('/reset', { method: 'POST' });
-    pendingPlacements = {};
-    shuffledRack = null;
-    playerId = null;
-    playerName = '';
-    localStorage.removeItem(STORAGE_KEYS.playerId);
-    localStorage.removeItem(STORAGE_KEYS.playerName);
-    playerNameInput.value = '';
-    stopPolling();
-    hideJoinOverlay();
-    showGridSizeOverlay();
-    startPolling();
-    updateStatus('Game reset. Select a grid size to start a new game.', false);
+    try {
+      const response = await fetch('/reset', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ playerId }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || data.ok === false) {
+        throw new Error(data.error || 'Reset failed');
+      }
+      pendingPlacements = {};
+      shuffledRack = null;
+      exitExchangeMode();
+      playerId = null;
+      playerName = '';
+      localStorage.removeItem(STORAGE_KEYS.playerId);
+      localStorage.removeItem(STORAGE_KEYS.playerName);
+      playerNameInput.value = '';
+      stopPolling();
+      hideJoinOverlay();
+      hideGameOverOverlay();
+      showGridSizeOverlay();
+      startPolling();
+      updateStatus('Game reset. Select a grid size to start a new game.', false);
+    } catch (error) {
+      updateStatus(error.message || 'Reset failed.', true);
+    }
   });
 
   clearSaveBtn.addEventListener('click', async () => {
@@ -441,11 +606,16 @@ function attachEventHandlers() {
       return;
     }
     try {
-      const response = await fetch('/clear-save', { method: 'POST' });
+      const response = await fetch('/clear-save', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ playerId }),
+      });
       const data = await response.json();
       if (response.ok && data.ok) {
         pendingPlacements = {};
         shuffledRack = null;
+        exitExchangeMode();
         playerId = null;
         playerName = '';
         localStorage.removeItem(STORAGE_KEYS.playerId);
@@ -453,11 +623,12 @@ function attachEventHandlers() {
         playerNameInput.value = '';
         stopPolling();
         hideJoinOverlay();
+        hideGameOverOverlay();
         showGridSizeOverlay();
         startPolling();
         updateStatus('Save cleared successfully. Starting fresh!', false);
       } else {
-        updateStatus('Failed to clear save file.', true);
+        updateStatus(data.error || 'Failed to clear save file.', true);
       }
     } catch (error) {
       console.error('Error clearing save:', error);
@@ -938,6 +1109,9 @@ function clearSessionAfterGameEnd() {
   playerNameInput.value = playerName;
   pendingPlacements = {};
   shuffledRack = null;
+  lastGameOverShown = false;
+  exitExchangeMode();
+  hideGameOverOverlay();
 }
 
 function hasActiveGameProgress(state) {
@@ -961,7 +1135,7 @@ async function archiveAndNewGame() {
     const response = await fetch('/archive', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ label: label.trim() }),
+      body: JSON.stringify({ label: label.trim(), playerId }),
     });
     const data = await response.json();
     if (!response.ok || !data.ok) {
@@ -1017,20 +1191,55 @@ async function showArchivesOverlay() {
       info.appendChild(title);
       info.appendChild(meta);
 
+      const actions = document.createElement('div');
+      actions.className = 'archive-item-actions';
+
       const resumeBtn = document.createElement('button');
       resumeBtn.type = 'button';
       resumeBtn.className = 'action-btn primary-btn archive-resume-btn';
       resumeBtn.textContent = 'Resume';
       resumeBtn.addEventListener('click', () => resumeArchivedGame(entry));
+      actions.appendChild(resumeBtn);
+
+      const deleteBtn = document.createElement('button');
+      deleteBtn.type = 'button';
+      deleteBtn.className = 'action-btn secondary-btn archive-delete-btn';
+      deleteBtn.textContent = 'Delete';
+      deleteBtn.addEventListener('click', () => deleteArchivedGame(entry));
+      actions.appendChild(deleteBtn);
 
       item.appendChild(info);
-      item.appendChild(resumeBtn);
+      item.appendChild(actions);
       archivesListEl.appendChild(item);
     });
   } catch (error) {
     console.error(error);
     archivesEmptyEl.textContent = error.message || 'Could not load archives.';
     archivesEmptyEl.classList.remove('hidden');
+  }
+}
+
+async function deleteArchivedGame(entry) {
+  if (!entry?.id) {
+    return;
+  }
+  if (!confirm(`Delete saved game "${entry.label || entry.id}"? This cannot be undone.`)) {
+    return;
+  }
+  try {
+    const response = await fetch('/archive/delete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ archiveId: entry.id, playerId }),
+    });
+    const data = await response.json();
+    if (!response.ok || !data.ok) {
+      throw new Error(data?.error || 'Failed to delete');
+    }
+    updateStatus('Saved game deleted.', false);
+    await showArchivesOverlay();
+  } catch (error) {
+    updateStatus(error.message || 'Failed to delete saved game.', true);
   }
 }
 
@@ -1058,7 +1267,7 @@ async function resumeArchivedGame(entry) {
     const response = await fetch('/restore', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ archiveId: entry.id, parkCurrent }),
+      body: JSON.stringify({ archiveId: entry.id, parkCurrent, playerId }),
     });
     const data = await response.json();
     if (!response.ok || !data.ok) {
@@ -1317,11 +1526,39 @@ function redraw() {
     timestamp: cachedLastWord.timestamp,
   };
 
-  canPlayThisTurn = Boolean(playerId && currentPlayerId && currentPlayerId === playerId);
+  canPlayThisTurn = Boolean(
+    playerId &&
+      currentPlayerId &&
+      currentPlayerId === playerId &&
+      !lastState.gameOver,
+  );
+  youAreHost = Boolean(lastState.youAreHost);
+
+  if (
+    lastKnownTurnPlayerId &&
+    currentPlayerId &&
+    lastKnownTurnPlayerId !== currentPlayerId &&
+    !lastState.gameOver
+  ) {
+    if (currentPlayerId === playerId) {
+      showTurnToast("It's your turn!");
+    } else if (currentPlayerName) {
+      showTurnToast(`${currentPlayerName}'s turn`);
+    }
+  }
+  lastKnownTurnPlayerId = currentPlayerId;
 
   if (!canPlayThisTurn && Object.keys(pendingPlacements).length) {
     pendingPlacements = {};
     universalTileSelections = {};
+    previewScoreData = null;
+    if (playerId && currentPlayerId && currentPlayerId !== playerId) {
+      updateStatus('Your turn ended — pending tiles returned to your rack.', false);
+    }
+  }
+
+  if (exchangeMode && !canPlayThisTurn) {
+    exitExchangeMode();
   }
 
   const board = lastState.board || [];
@@ -1332,8 +1569,11 @@ function redraw() {
   }
   if (lastState.yourRack) {
     renderRack(lastState.yourRack);
-    const baseMeta = `${lastState.yourName || ''} - ${lastState.yourScore || 0} pts`;
-    if (canPlayThisTurn) {
+    const hostTag = youAreHost ? ' · Host' : '';
+    const baseMeta = `${lastState.yourName || ''} - ${lastState.yourScore || 0} pts${hostTag}`;
+    if (lastState.gameOver) {
+      playerMetaEl.textContent = `${baseMeta} - Game over`;
+    } else if (canPlayThisTurn) {
       playerMetaEl.textContent = `${baseMeta} - Your turn`;
     } else if (currentPlayerName) {
       playerMetaEl.textContent = `${baseMeta} - Waiting for ${currentPlayerName}`;
@@ -1347,7 +1587,7 @@ function redraw() {
     metaPointsValueEl.textContent = metaPoints;
     
     if (universalTilesAvailable > 0) {
-      universalTilesIndicatorEl.textContent = `${universalTilesAvailable} 🎁`;
+      universalTilesIndicatorEl.textContent = `${universalTilesAvailable} ★`;
     } else {
       universalTilesIndicatorEl.textContent = '';
     }
@@ -1359,19 +1599,35 @@ function redraw() {
   }
   renderScoreboard(lastState.players || []);
   renderRecentMoves(lastState.recentMoves || []);
-  bagInfoEl.textContent = `Tiles remaining: ${lastState.tileBagCount}`;
+  bagInfoEl.textContent = `Tiles remaining: ${lastState.tileBagCount ?? 0}`;
 
-  rackEl.classList.toggle('disabled', !canPlayThisTurn);
-  submitMoveBtn.disabled = !canPlayThisTurn;
-  clearMoveBtn.disabled = !canPlayThisTurn;
-  shuffleRackBtn.classList.toggle('disabled', !canPlayThisTurn);
-  shuffleRackBtn.disabled = !canPlayThisTurn;
-  passTurnBtn.classList.toggle('disabled', !canPlayThisTurn);
-  passTurnBtn.disabled = !canPlayThisTurn;
+  const canExchange = Boolean(canPlayThisTurn && lastState.canExchange !== false);
+  // Keep rack interactive in exchange mode so tiles can be selected.
+  rackEl.classList.toggle('disabled', !canPlayThisTurn && !exchangeMode);
+  submitMoveBtn.disabled = !canPlayThisTurn || exchangeMode;
+  clearMoveBtn.disabled = !canPlayThisTurn || exchangeMode;
+  shuffleRackBtn.classList.toggle('disabled', !canPlayThisTurn || exchangeMode);
+  shuffleRackBtn.disabled = !canPlayThisTurn || exchangeMode;
+  passTurnBtn.classList.toggle('disabled', !canPlayThisTurn || exchangeMode);
+  passTurnBtn.disabled = !canPlayThisTurn || exchangeMode;
+  if (exchangeTilesBtn) {
+    exchangeTilesBtn.disabled = !canExchange && !exchangeMode;
+    exchangeTilesBtn.classList.toggle('disabled', !canExchange && !exchangeMode);
+    exchangeTilesBtn.classList.toggle('active', exchangeMode);
+  }
+  updateExchangeConfirmState();
+
+  if (lastState.gameOver) {
+    maybeShowGameOver(lastState);
+  }
 
   let autoStatus = '';
-  if (!playerId) {
+  if (lastState.gameOver) {
+    autoStatus = 'Game over. Final scores are on the board.';
+  } else if (!playerId) {
     autoStatus = 'Join the game to get a rack of tiles.';
+  } else if (exchangeMode) {
+    autoStatus = 'Exchange mode: select rack tiles, then confirm.';
   } else if (canPlayThisTurn) {
     autoStatus = 'Your turn! Place tiles on the board.';
   } else if (currentPlayerName) {
@@ -1383,7 +1639,7 @@ function redraw() {
   if (!statusMessageEl.textContent || statusMessageEl.dataset.auto === '1') {
     statusMessageEl.textContent = autoStatus;
     statusMessageEl.classList.toggle('error', false);
-    statusMessageEl.classList.toggle('success', canPlayThisTurn);
+    statusMessageEl.classList.toggle('success', canPlayThisTurn && !lastState.gameOver);
     statusMessageEl.dataset.auto = '1';
   }
 }
@@ -1403,12 +1659,25 @@ function renderBoard(board, animateWord, wordInfo) {
     const premiumClasses = PREMIUM_LAYOUT.get(cellKey);
     if (premiumClasses) {
       premiumClasses.forEach((cls) => cell.classList.add(`premium-${cls}`));
+      const labelKey = premiumClasses.includes('center')
+        ? 'center'
+        : premiumClasses.find((cls) => PREMIUM_LABELS[cls]);
+      if (labelKey && PREMIUM_LABELS[labelKey]) {
+        const label = document.createElement('span');
+        label.className = 'premium-label';
+        label.textContent = PREMIUM_LABELS[labelKey];
+        label.setAttribute('aria-hidden', 'true');
+        cell.appendChild(label);
+      }
     }
 
-    const boardLetter = board[row]?.[col] || null;
-    if (boardLetter) {
+    const tileInfo = resolveBoardTile(board, row, col);
+    if (tileInfo) {
       cell.classList.add('occupied');
-      const tile = createTile(boardLetter, { locked: true });
+      const tile = createTile(tileInfo.letter, {
+        locked: true,
+        blank: tileInfo.blank,
+      });
       cell.appendChild(tile);
     } else {
       cell.addEventListener('dragover', handleBoardDragOver);
@@ -1439,31 +1708,15 @@ function renderBoard(board, animateWord, wordInfo) {
     ? wordInfo.cells.slice()
     : [];
 
-  if (lastWordCells.length > 1) {
-    const sameRow = lastWordCells.every((cell) => cell.row === lastWordCells[0].row);
-    if (sameRow) {
-      lastWordCells.sort((a, b) => a.col - b.col);
-    } else {
-      lastWordCells.sort((a, b) => a.row - b.row);
-    }
-  }
+  // Sort start → end (left-to-right / top-to-bottom) so the wave and score badge
+  // both treat the last cell as the end of the word.
+  sortWordCellsReadingOrder(lastWordCells);
 
+  const WORD_WAVE_STAGGER_MS = 60;
   let lastBadgeCellIndex = null;
   if (lastWordCells.length) {
-    const sameRow = lastWordCells.every((cell) => cell.row === lastWordCells[0].row);
-    if (sameRow) {
-      const maxCol = Math.max(...lastWordCells.map((cell) => cell.col));
-      const target = lastWordCells.find((cell) => cell.col === maxCol);
-      if (target) {
-            lastBadgeCellIndex = target.row * BOARD_SIZE + target.col;
-      }
-    } else {
-      const maxRow = Math.max(...lastWordCells.map((cell) => cell.row));
-      const target = lastWordCells.find((cell) => cell.row === maxRow);
-      if (target) {
-        lastBadgeCellIndex = target.row * BOARD_SIZE + target.col;
-      }
-    }
+    const endCell = lastWordCells[lastWordCells.length - 1];
+    lastBadgeCellIndex = endCell.row * BOARD_SIZE + endCell.col;
   }
 
   if (animateWord && lastWordCells.length) {
@@ -1474,7 +1727,7 @@ function renderBoard(board, animateWord, wordInfo) {
         return;
       }
       cell.classList.add('word-animate');
-      cell.style.setProperty('--word-delay', `${idx * 60}ms`);
+      cell.style.setProperty('--word-delay', `${idx * WORD_WAVE_STAGGER_MS}ms`);
     });
   }
 
@@ -1496,32 +1749,79 @@ function renderBoard(board, animateWord, wordInfo) {
       badge.textContent = String(wordScore);
       if (!animateWord) {
         badge.classList.add('score-badge-static');
+      } else {
+        // Pop only after the wave reaches the last letter (end of word).
+        const scoreDelayMs = Math.max(
+          0,
+          (lastWordCells.length - 1) * WORD_WAVE_STAGGER_MS,
+        );
+        badge.style.setProperty('--score-delay', `${scoreDelayMs}ms`);
       }
       cell.appendChild(badge);
     }
   }
 
-  // Display preview score badge (red circle) for pending placements
-  if (previewScoreData?.ok && previewScoreData.score > 0 && previewScoreData.badgePosition) {
-    const { row, col } = previewScoreData.badgePosition;
-    const previewBadgeCellIndex = row * BOARD_SIZE + col;
-    const cell = boardEl.children[previewBadgeCellIndex];
-    if (cell) {
-      // Remove any existing preview badge
-      const existingPreview = cell.querySelector('.score-badge-preview');
-      if (existingPreview) {
-        existingPreview.remove();
-      }
-      // Only show preview if there's no blue badge (i.e., move hasn't been played yet)
-      const hasScoreBadge = cell.querySelector('.score-badge');
-      if (!hasScoreBadge) {
-        const previewBadge = document.createElement('div');
-        previewBadge.className = 'score-badge-preview';
-        previewBadge.textContent = String(previewScoreData.score);
-        cell.appendChild(previewBadge);
+  // Display preview score badge (red circle) for pending placements — at word end
+  if (previewScoreData?.ok && previewScoreData.score > 0) {
+    const previewPos =
+      previewScoreData.badgePosition ||
+      pickWordEndFromPreview(previewScoreData);
+    if (previewPos) {
+      const { row, col } = previewPos;
+      const previewBadgeCellIndex = row * BOARD_SIZE + col;
+      const cell = boardEl.children[previewBadgeCellIndex];
+      if (cell) {
+        const existingPreview = cell.querySelector('.score-badge-preview');
+        if (existingPreview) {
+          existingPreview.remove();
+        }
+        const hasScoreBadge = cell.querySelector('.score-badge');
+        if (!hasScoreBadge) {
+          const previewBadge = document.createElement('div');
+          previewBadge.className = 'score-badge-preview';
+          previewBadge.textContent = String(previewScoreData.score);
+          cell.appendChild(previewBadge);
+        }
       }
     }
   }
+}
+
+/** Sort word cells into reading order (horizontal L→R, otherwise T→B). */
+function sortWordCellsReadingOrder(cells) {
+  if (!Array.isArray(cells) || cells.length < 2) {
+    return cells;
+  }
+  const sameRow = cells.every((cell) => cell.row === cells[0].row);
+  if (sameRow) {
+    cells.sort((a, b) => a.col - b.col);
+  } else {
+    cells.sort((a, b) => a.row - b.row || a.col - b.col);
+  }
+  return cells;
+}
+
+/** Prefer the end of the main scored word for the preview badge. */
+function pickWordEndFromPreview(preview) {
+  const words = Array.isArray(preview?.words) ? preview.words : [];
+  if (!words.length) {
+    return preview?.badgePosition || null;
+  }
+  // Prefer the longest word (main play); fall back to first entry.
+  const primary = words.reduce((best, entry) => {
+    const len = Array.isArray(entry?.positions) ? entry.positions.length : 0;
+    const bestLen = Array.isArray(best?.positions) ? best.positions.length : 0;
+    return len > bestLen ? entry : best;
+  }, words[0]);
+  const positions = Array.isArray(primary?.positions)
+    ? primary.positions.slice()
+    : [];
+  if (!positions.length) {
+    return preview?.badgePosition || null;
+  }
+  sortWordCellsReadingOrder(positions);
+  const end = positions[positions.length - 1];
+  return { row: end.row, col: end.col };
 }
 
 function renderRack(rack) {
@@ -1533,10 +1833,13 @@ function renderRack(rack) {
     Object.values(pendingPlacements).map((entry) => entry.tileIndex)
   );
   rack.forEach((letter, idx) => {
-    if (usedIndices.has(idx)) {
+    if (usedIndices.has(idx) && !exchangeMode) {
       return;
     }
-    const tile = createTile(letter, { tileIndex: idx, draggable: canPlayThisTurn });
+    const tile = createTile(letter, {
+      tileIndex: idx,
+      draggable: canPlayThisTurn && !exchangeMode,
+    });
     rackEl.appendChild(tile);
   });
 }
@@ -1570,12 +1873,28 @@ function renderRecentMoves(moves) {
     .reverse()
     .forEach((move) => {
       const item = document.createElement('li');
-      const wordsSummary = move.words
-        ?.map((entry) => `${entry.word} (+${entry.points})`)
-        .join(', ');
-      const wordsLine = wordsSummary || 'No words scored';
-      const when = new Date(move.timestamp * 1000).toLocaleTimeString();
-      item.textContent = `${move.playerName} - ${wordsLine} at ${when}`;
+      let wordsLine = 'No words scored';
+      if (move.gameOver) {
+        wordsLine = 'Game over';
+      } else if (move.pass) {
+        wordsLine = 'Passed';
+      } else if (move.exchange) {
+        wordsLine = `Exchanged ${move.exchangeCount || ''} tile(s)`.trim();
+      } else if (move.words?.length) {
+        wordsLine = move.words
+          .map((entry) => `${entry.word} (+${entry.points})`)
+          .join(', ');
+        if (move.bingo) {
+          wordsLine += ' · Bingo +50';
+        }
+      } else if (typeof move.score === 'number' && move.score > 0) {
+        wordsLine = `+${move.score}`;
+      }
+      const when = move.timestamp
+        ? new Date(move.timestamp * 1000).toLocaleTimeString()
+        : '';
+      const name = move.playerName || 'Player';
+      item.textContent = when ? `${name} - ${wordsLine} at ${when}` : `${name} - ${wordsLine}`;
       movesEl.appendChild(item);
     });
 }
@@ -2299,10 +2618,11 @@ function cleanupTouchDrag() {
 }
 
 function touchDragShadowTransform(magnified) {
-  const gap = TOUCH_DRAG_TILE_GAP_PX;
-  const lift = TOUCH_DRAG_TILE_OFFSET_Y_PX;
+  // Center on finger X; place the whole tile above the finger so the drop target
+  // under the fingertip matches where you're aiming (esp. near screen edges).
+  const gap = TOUCH_DRAG_TILE_GAP_PX + TOUCH_DRAG_TILE_OFFSET_Y_PX;
   const scale = magnified ? ' scale(1.35)' : '';
-  return `translate(calc(-100% - ${gap}px), calc(-50% - ${lift}px))${scale}`;
+  return `translate(-50%, calc(-100% - ${gap}px))${scale}`;
 }
 
 // Center of the dragged tile (for normal touch drag without zoom lens).
@@ -2706,43 +3026,95 @@ function isCellAvailable(row, col, payload) {
   return !pendingPlacements[key];
 }
 
+function resolveBoardTile(board, row, col) {
+  const cell = board?.[row]?.[col];
+  if (!cell) {
+    return null;
+  }
+  if (typeof cell === 'object') {
+    return {
+      letter: cell.letter || cell.L || '',
+      blank: Boolean(cell.blank),
+    };
+  }
+  const raw = String(cell);
+  if (!raw) {
+    return null;
+  }
+  // Server may store blanks as lowercase; board letters array is uppercased.
+  const tiles = lastState?.boardTiles;
+  const rich = tiles?.[row]?.[col];
+  if (rich && typeof rich === 'object') {
+    return {
+      letter: rich.letter || raw.toUpperCase(),
+      blank: Boolean(rich.blank),
+    };
+  }
+  return {
+    letter: raw.toUpperCase(),
+    blank: raw !== raw.toUpperCase() && raw !== '*',
+  };
+}
+
 function createTile(letter, options = {}) {
   const tile = document.createElement('div');
   tile.className = 'tile';
 
-  // Handle universal tiles (display selected letter or * if not selected yet)
   const isUniversal = letter === '*';
+  const isBlank = Boolean(options.blank) || (options.pending && options.selectedLetter && letter === '*');
   if (isUniversal) {
     tile.classList.add('universal');
-    // If this is a pending tile with a selected letter, show it
     if (options.pending && options.selectedLetter) {
       tile.textContent = options.selectedLetter;
       tile.dataset.originalLetter = '*';
+      tile.classList.add('blank-origin');
     } else {
-      tile.textContent = '★'; // Show star for unplaced universal tiles
+      tile.textContent = '★';
     }
   } else {
-    tile.textContent = letter;
+    tile.textContent = String(letter || '').toUpperCase();
+    if (options.blank) {
+      tile.classList.add('blank-origin', 'universal');
+    }
   }
 
-  // Add point value element
-  const pointValue = TILE_VALUES[letter] || 0;
+  const displayLetter = isUniversal
+    ? (options.selectedLetter || '*')
+    : String(letter || '').toUpperCase();
+  const pointValue =
+    isUniversal || options.blank || isBlank
+      ? 0
+      : TILE_VALUES[displayLetter] || 0;
   const pointElement = document.createElement('div');
   pointElement.className = 'tile-point-value';
   pointElement.textContent = pointValue;
   tile.appendChild(pointElement);
+
+  if (options.tileIndex != null && exchangeMode && !options.pending && !options.locked) {
+    tile.classList.toggle('exchange-selected', exchangeSelectedIndices.has(options.tileIndex));
+    tile.addEventListener('click', (event) => {
+      if (!exchangeMode) {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      toggleExchangeSelection(options.tileIndex);
+    });
+  }
   
   if (options.locked) {
     tile.classList.add('locked', 'on-board');
     tile.draggable = false;
   } else {
-    const allowDrag = options.draggable !== false;
+    const allowDrag = options.draggable !== false && !exchangeMode;
     tile.draggable = allowDrag;
     tile.dataset.letter = letter;
     tile.dataset.tileIndex = options.tileIndex != null ? String(options.tileIndex) : '';
-    if (!allowDrag) {
+    // Keep tiles interactive in exchange mode (click to select); only dim when
+    // truly not the player's turn.
+    if (!allowDrag && !exchangeMode) {
       tile.classList.add('disabled');
-    } else {
+    } else if (allowDrag) {
       const buildPayload = () => {
         const payload = {
           source: options.pending ? 'board' : 'rack',
@@ -2755,6 +3127,10 @@ function createTile(letter, options = {}) {
         return payload;
       };
       tile.addEventListener('dragstart', (event) => {
+        if (exchangeMode) {
+          event.preventDefault();
+          return;
+        }
         currentDragTile = tile;
         tile.classList.remove('shake');
         const payload = buildPayload();
@@ -2862,6 +3238,10 @@ async function fetchPreviewScore() {
   
   if (!placements.length || !playerId) {
     previewScoreData = null;
+    if (previewWarningEl) {
+      previewWarningEl.classList.add('hidden');
+      previewWarningEl.textContent = '';
+    }
     redraw();
     return;
   }
@@ -2875,6 +3255,17 @@ async function fetchPreviewScore() {
     const data = await response.json();
     if (data.ok) {
       previewScoreData = data;
+      if (previewWarningEl) {
+        if (Array.isArray(data.invalidWords) && data.invalidWords.length) {
+          previewWarningEl.textContent = `May not be in dictionary: ${data.invalidWords.join(', ')}`;
+          previewWarningEl.classList.remove('hidden');
+        } else {
+          previewWarningEl.textContent = data.bingo
+            ? `Preview includes bingo bonus (+50). Total ${data.score}.`
+            : '';
+          previewWarningEl.classList.toggle('hidden', !data.bingo);
+        }
+      }
       redraw();
     } else {
       previewScoreData = null;
@@ -2938,8 +3329,17 @@ async function submitMove() {
     universalTileSelections = {};
     previewScoreData = null;
     shuffledRack = null; // Clear shuffle since we'll get new tiles
+    if (previewWarningEl) {
+      previewWarningEl.classList.add('hidden');
+      previewWarningEl.textContent = '';
+    }
     redraw(); // Redraw immediately with optimistic update
-    updateStatus(`Move accepted! Scored ${data.score} points.`, false);
+    const bingoNote = data.bingo ? ' (Bingo +50!)' : '';
+    updateStatus(`Move accepted! Scored ${data.score} points${bingoNote}.`, false);
+    if (data.gameOver) {
+      lastState = { ...(lastState || {}), gameOver: true, finalScores: data.finalScores, gameOverReason: data.gameOverReason };
+      maybeShowGameOver({ ...lastState, gameOver: true, finalScores: data.finalScores, gameOverReason: data.gameOverReason });
+    }
     fetchState(); // Fetch in background to sync and get new rack
   } catch (error) {
     console.error(error);
@@ -3301,6 +3701,7 @@ async function passTurn() {
   pendingPlacements = {};
   universalTileSelections = {};
   previewScoreData = null;
+  exitExchangeMode();
   redraw();
 
   try {
@@ -3316,11 +3717,160 @@ async function passTurn() {
     }
 
     updateStatus(data.message || 'Turn passed successfully!', false);
+    if (data.gameOver) {
+      maybeShowGameOver({
+        gameOver: true,
+        finalScores: data.finalScores,
+        gameOverReason: data.gameOverReason,
+      });
+    }
     fetchState(); // Refresh state to get updated turn info
   } catch (error) {
     console.error(error);
     updateStatus(error.message || 'Failed to pass turn.', true);
   }
+}
+
+function enterExchangeMode() {
+  if (Object.keys(pendingPlacements).length) {
+    pendingPlacements = {};
+    universalTileSelections = {};
+    previewScoreData = null;
+  }
+  exchangeMode = true;
+  exchangeSelectedIndices = new Set();
+  if (exchangeBarEl) {
+    exchangeBarEl.classList.remove('hidden');
+  }
+  redraw();
+  updateStatus('Select tiles on your rack to exchange.', false);
+}
+
+function exitExchangeMode() {
+  exchangeMode = false;
+  exchangeSelectedIndices = new Set();
+  if (exchangeBarEl) {
+    exchangeBarEl.classList.add('hidden');
+  }
+  updateExchangeConfirmState();
+  if (lastState) {
+    redraw();
+  }
+}
+
+function toggleExchangeSelection(tileIndex) {
+  if (tileIndex == null) {
+    return;
+  }
+  if (exchangeSelectedIndices.has(tileIndex)) {
+    exchangeSelectedIndices.delete(tileIndex);
+  } else {
+    exchangeSelectedIndices.add(tileIndex);
+  }
+  updateExchangeConfirmState();
+  redraw();
+}
+
+function updateExchangeConfirmState() {
+  if (!exchangeConfirmBtn) {
+    return;
+  }
+  exchangeConfirmBtn.disabled = !exchangeMode || exchangeSelectedIndices.size === 0;
+  exchangeConfirmBtn.textContent =
+    exchangeSelectedIndices.size > 0
+      ? `Exchange ${exchangeSelectedIndices.size} tile(s)`
+      : 'Exchange selected';
+}
+
+async function confirmExchange() {
+  if (!playerId || !exchangeMode || !exchangeSelectedIndices.size) {
+    return;
+  }
+  if (!lastState?.yourRack) {
+    return;
+  }
+  const tiles = [...exchangeSelectedIndices]
+    .sort((a, b) => a - b)
+    .map((idx) => lastState.yourRack[idx])
+    .filter(Boolean);
+  if (!tiles.length) {
+    updateStatus('Select tiles to exchange.', true);
+    return;
+  }
+  try {
+    const response = await fetch('/exchange', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ playerId, tiles }),
+    });
+    const data = await response.json();
+    if (!response.ok || !data.ok) {
+      throw new Error(data.error || 'Exchange failed');
+    }
+    exitExchangeMode();
+    shuffledRack = null;
+    updateStatus(data.message || 'Tiles exchanged.', false);
+    fetchState();
+  } catch (error) {
+    updateStatus(error.message || 'Exchange failed.', true);
+  }
+}
+
+function showTurnToast(message) {
+  if (!turnToastEl || !message) {
+    return;
+  }
+  turnToastEl.textContent = message;
+  turnToastEl.classList.remove('hidden');
+  turnToastEl.classList.add('show');
+  window.clearTimeout(showTurnToast._timer);
+  showTurnToast._timer = window.setTimeout(() => {
+    turnToastEl.classList.remove('show');
+    turnToastEl.classList.add('hidden');
+  }, 2800);
+}
+
+function maybeShowGameOver(state) {
+  if (!state?.gameOver || !gameOverOverlayEl) {
+    return;
+  }
+  if (lastGameOverShown) {
+    return;
+  }
+  lastGameOverShown = true;
+  const reason = state.gameOverReason;
+  if (gameOverReasonEl) {
+    if (reason === 'rack_empty') {
+      gameOverReasonEl.textContent = 'A player used their last tiles.';
+    } else if (reason === 'consecutive_passes') {
+      gameOverReasonEl.textContent = 'Game ended after consecutive passes.';
+    } else {
+      gameOverReasonEl.textContent = 'Final scores after leftover tiles.';
+    }
+  }
+  if (gameOverStandingsEl) {
+    gameOverStandingsEl.innerHTML = '';
+    const standings = state.finalScores?.standings || [];
+    standings.forEach((row, index) => {
+      const li = document.createElement('li');
+      const adj =
+        typeof row.adjustment === 'number' && row.adjustment !== 0
+          ? ` (${row.adjustment > 0 ? '+' : ''}${row.adjustment} leftover)`
+          : '';
+      li.textContent = `${index + 1}. ${row.name}: ${row.score} pts${adj}`;
+      gameOverStandingsEl.appendChild(li);
+    });
+  }
+  gameOverOverlayEl.classList.remove('hidden');
+  appShellEl.classList.add('blurred');
+}
+
+function hideGameOverOverlay() {
+  if (!gameOverOverlayEl) {
+    return;
+  }
+  gameOverOverlayEl.classList.add('hidden');
+  appShellEl.classList.remove('blurred');
 }
 
 function updateStatus(message, isError) {
